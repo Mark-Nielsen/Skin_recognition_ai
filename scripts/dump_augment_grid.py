@@ -3,8 +3,8 @@
     python scripts/dump_augment_grid.py --n 64 --mode all|first_person|inspect|part_crop [--hard]
 
 Skriver artifacts/augment/grid_<mode>.png. Med --mode first_person skrives desuden
-artifacts/augment/fp_vs_real.png: real-test-billederne ved siden af syntetiske
-first-person-samples af de samme seeds. Måler også samples/s.
+artifacts/augment/fp_vs_real.png: real-test-billederne (beskåret af detektoren, som ved
+inferens) ved siden af syntetiske first-person-samples af de samme seeds. Måler samples/s.
 """
 from __future__ import annotations
 
@@ -54,9 +54,12 @@ def main() -> None:
         rt = cfg.resolve(cfg.data.real_test_dir)
         with open(rt / "labels.csv", newline="", encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
+        from chseed.retrieval.detect import RifleDetector, query_crop
+        det = RifleDetector(cfg.detector, "cpu") if cfg.detector.enabled else None
         lines = []
-        for r in rows:
-            real = letterbox(load_rgb(rt / "images" / r["filename"]), cfg.model.input_size)
+        for r in rows:  # real-billedet beskæres som ved inferens (detektor → letterbox)
+            crop, _ = query_crop(load_rgb(rt / "images" / r["filename"]), det)
+            real = letterbox(crop, cfg.model.input_size)
             syn = [gen.sample(int(r["seed"]), rng, "first_person")[0] for _ in range(5)]
             lines.append(tile([real, *syn], 6, 300))
         cv2.imwrite(str(out / "fp_vs_real.png"), cv2.cvtColor(np.vstack(lines), cv2.COLOR_RGB2BGR))
