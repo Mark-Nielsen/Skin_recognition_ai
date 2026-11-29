@@ -20,6 +20,7 @@ dev = ["pytest>=8"]
 
 [project.scripts]
 chseed-audit = "chseed.data.audit:main"
+chseed-preprocess = "chseed.data.preprocess:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
