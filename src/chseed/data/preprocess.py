@@ -3,7 +3,8 @@
 For hvert (seed, view): load RGBA, registrér til view-templaten hvis IoU < iou_min,
 gem `artifacts/refs/<view>/seed_<N>.png` (RGBA, uændret geometri – ingen crop,
 så koordinaterne i parts.yaml gælder). Informations- og forgrundsmasker kopieres
-fra audit'en til `artifacts/refs/`.
+fra audit'en til `artifacts/refs/`. Desuden skrives `stack_<view>.npy` (N×H×W×4)
+i samme seed-rækkefølge som meta.json, til memory-mapping i generatoren.
 """
 from __future__ import annotations
 
@@ -66,6 +67,13 @@ def preprocess_view(cfg: Config, view: str, out: Path) -> dict:
 
     with ThreadPoolExecutor() as ex:
         recs = dict(zip(seeds, ex.map(one, seeds)))
+    # Memory-mappet stak til den syntetiske generator (deles mellem DataLoader-workers)
+    h, w = template.shape
+    stack = np.lib.format.open_memmap(out / f"stack_{view}.npy", mode="w+", dtype=np.uint8, shape=(len(seeds), h, w, 4))
+    for i, s in enumerate(seeds):
+        stack[i] = cv2.cvtColor(cv2.imread(str(out / view / f"seed_{s}.png"), cv2.IMREAD_UNCHANGED), cv2.COLOR_BGRA2RGBA)
+    stack.flush()
+    del stack
     shutil.copyfile(audit / f"info_mask_{view}.png", out / f"info_mask_{view}.png")
     shutil.copyfile(audit / f"fg_mask_{view}.png", out / f"fg_mask_{view}.png")
     reg = {s: r for s, r in recs.items() if r["registered"]}

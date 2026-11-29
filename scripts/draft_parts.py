@@ -113,8 +113,10 @@ def main() -> None:
                   f"polygons={len(p['polygons'])}")
 
     geometry = {
-        # Hvilken side-reference svarer til den side, man ser i højrehåndet first-person?
+        # Den side, man ser i højrehåndet first-person (bekræftet af brugeren efter Fase 0)
         "first_person_side": "front",
+        # front_x ≈ x_slope · back_x + x_offset (målt på delt/spejlet tekstur; y er ~ens)
+        "back_to_front": {"x_slope": g["back_to_front"]["x_slope"], "x_offset": g["back_to_front"]["x_offset"]},
         "top": {
             "back_edge": g["top_edge_adjacent_to_back"],
             "front_edge": g["top_edge_adjacent_to_front"],

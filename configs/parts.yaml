@@ -136,6 +136,9 @@ views:
         - [[1369, 50], [1032, 53], [1032, 63], [1101, 62], [1106, 65], [1112, 75], [1109, 87], [1101, 93], [1032, 93], [1032, 104], [1369, 100], [1371, 92]]
 geometry:
   first_person_side: front
+  back_to_front:
+    x_slope: -1.0148
+    x_offset: 1371.1
   top:
     back_edge: upper
     front_edge: lower

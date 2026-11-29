@@ -1,8 +1,16 @@
-"""Opdagelse af referencebilleder: <root>/{Front,Back,Top}/seed_<N>.webp."""
+"""Referencebilleder: opdagelse (<root>/{Front,Back,Top}/seed_<N>.webp) og RefBank.
+
+RefBank læser de preprocessede referencer fra `artifacts/refs/` som
+memory-mappede stakke (`stack_<view>.npy`, N×H×W×4 uint8). Det deles via
+OS'ens page cache mellem DataLoader-workers uden kopiering eller dekodning.
+"""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
+
+import numpy as np
 
 SEED_RE = re.compile(r"^seed_(\d+)\.webp$")
 
@@ -29,3 +37,46 @@ def list_seeds(root: Path, view: str) -> tuple[dict[int, Path], list[str]]:
         elif f.is_file():
             unmatched.append(f.name)
     return dict(sorted(seeds.items())), unmatched
+
+
+class RefBank:
+    """Adgang til preprocessede referencer + masker. Lazy mmap (sikkert at pickle til workers)."""
+
+    def __init__(self, refs_dir: Path | str):
+        self.dir = Path(refs_dir)
+        meta_p = self.dir / "meta.json"
+        if not meta_p.exists():
+            raise FileNotFoundError(f"{meta_p} mangler – kør chseed-preprocess først")
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        self.views = list(meta["views"])
+        self.seeds: list[int] = meta["seeds"]
+        self._row = {v: {s: i for i, s in enumerate(meta["views"][v]["seeds"])} for v in self.views}
+        self.size = {v: tuple(meta["views"][v]["size"]) for v in self.views}
+        self._stacks: dict[str, np.ndarray] = {}
+        self._masks: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+    def __getstate__(self):
+        d = self.__dict__.copy()
+        d["_stacks"] = {}
+        return d
+
+    def stack(self, view: str) -> np.ndarray:
+        if view not in self._stacks:
+            p = self.dir / f"stack_{view}.npy"
+            if not p.exists():
+                raise FileNotFoundError(f"{p} mangler – kør chseed-preprocess")
+            self._stacks[view] = np.load(p, mmap_mode="r")
+        return self._stacks[view]
+
+    def rgba(self, view: str, seed: int) -> np.ndarray:
+        """Kopi af referencen (H×W×4 uint8), sikker at modificere."""
+        return np.array(self.stack(view)[self._row[view][seed]])
+
+    def masks(self, view: str) -> tuple[np.ndarray, np.ndarray]:
+        """(forgrundsmaske, informationsmaske) som bool H×W."""
+        if view not in self._masks:
+            import cv2
+            fg = cv2.imread(str(self.dir / f"fg_mask_{view}.png"), cv2.IMREAD_GRAYSCALE) > 127
+            info = cv2.imread(str(self.dir / f"info_mask_{view}.png"), cv2.IMREAD_GRAYSCALE) > 127
+            self._masks[view] = (fg, info)
+        return self._masks[view]
