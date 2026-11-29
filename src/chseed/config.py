@@ -82,7 +82,7 @@ class FirstPersonCfg(_Strict):
     roll_deg: tuple[float, float]
     fov_deg: tuple[float, float]
     dist_gunlen: tuple[float, float]
-    front_side_prob: float
+    alt_side_prob: float
 
 
 class ColorCfg(_Strict):

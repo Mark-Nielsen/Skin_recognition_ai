@@ -59,3 +59,29 @@ def load_rgb(src: ImageSource, max_side: int | None = 4096) -> np.ndarray:
 def load_rgba(src: ImageSource) -> np.ndarray:
     """Referencebillede → uint8 HxWx4 RGBA (alpha bevares uændret)."""
     return np.asarray(open_image(src).convert("RGBA"), dtype=np.uint8)
+
+
+def expand_box(box: tuple[float, float, float, float], frac: float, W: int, H: int) -> tuple[int, int, int, int]:
+    """Udvid (x0, y0, x1, y1) med `frac` af bredde/højde på hver side og klip til billedet."""
+    x0, y0, x1, y1 = box
+    dx, dy = frac * (x1 - x0), frac * (y1 - y0)
+    return (max(0, int(np.floor(x0 - dx))), max(0, int(np.floor(y0 - dy))),
+            min(W, int(np.ceil(x1 + dx))), min(H, int(np.ceil(y1 + dy))))
+
+
+def letterbox(img: np.ndarray, size: int, fill: tuple[int, int, int] = NEUTRAL_GRAY) -> np.ndarray:
+    """Skalér (bevar aspect ratio) så længste side = size, og fyld op til size×size med grå.
+
+    Samme funktion bruges i den syntetiske generator og ved inferens.
+    """
+    import cv2
+
+    h, w = img.shape[:2]
+    s = size / max(h, w)
+    nw, nh = max(1, round(w * s)), max(1, round(h * s))
+    r = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+    out = np.empty((size, size, 3), np.uint8)
+    out[:] = fill
+    x0, y0 = (size - nw) // 2, (size - nh) // 2
+    out[y0:y0 + nh, x0:x0 + nw] = r
+    return out

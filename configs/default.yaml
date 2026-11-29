@@ -33,12 +33,12 @@ train:
 augment:
   mode_probs: {first_person: 0.5, inspect: 0.3, part_crop: 0.2}
   first_person:
-    yaw_deg: [5, 40]
-    pitch_deg: [10, 45]
+    yaw_deg: [10, 50]         # spec: 5–40; udvidet efter måling af in-game-hældning (~37°)
+    pitch_deg: [8, 40]        # spec: 10–45
     roll_deg: [-12, 12]
     fov_deg: [60, 100]
     dist_gunlen: [0.05, 0.6]
-    front_side_prob: 0.15
+    alt_side_prob: 0.15       # sandsynlighed for at se Back-siden i stedet for Front (first-person = Front)
   color:
     hue_max_deg: 15          # hård grænse – assert <= 15
     saturation: [0.35, 1.4]
