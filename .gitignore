@@ -46,5 +46,13 @@ __pycache__/
 .venv/
 venv/
 
-# Data
-/Learning data/AK-47_Case_Hardened
+# Data: træningsdata er read-only og gitignored (kun scraperen er tracket)
+/Learning data/*
+!/Learning data/Data_scraper.py
+/data/*
+!/data/README.md
+/artifacts/
+
+# Python-pakning
+*.egg-info/
+.pytest_cache/

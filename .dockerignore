@@ -1,0 +1,13 @@
+.git
+.venv
+venv
+Learning data
+Prompt
+data
+artifacts
+tests
+**/__pycache__
+**/*.py[cod]
+*.egg-info
+.pytest_cache
+.vscode

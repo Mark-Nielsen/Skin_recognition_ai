@@ -1,0 +1,58 @@
+data:
+  root: "Learning data/AK-47_Case_Hardened"
+  views: [front, back, top]
+  parts: configs/parts.yaml
+  real_test_dir: data/real_test
+  backgrounds_dir: data/backgrounds
+  stickers_dir: data/stickers
+paths:
+  artifacts: artifacts
+audit:
+  mask_alpha_threshold: 127   # template-maske = median(alpha > 127)
+  iou_min: 0.99               # seeds under denne IoU registreres i Fase 1
+  info_std_threshold: 12.0    # per-pixel RGB-std over seeds; over = informativ
+  contact_sheet_n: 16
+  seed: 0
+model:
+  backbone: vit_small_patch14_dinov2.lvd142m
+  input_size: 448
+  embed_dim: 512
+  freeze_blocks: 6
+loss: {type: subcenter_arcface, s: 30.0, m: 0.30, subcenters: 4}
+train:
+  iterations: 40000
+  P: 48
+  K: 2
+  lr_backbone: 2.0e-5
+  lr_head: 1.0e-3
+  layer_decay: 0.75
+  weight_decay: 0.05
+  warmup: 1000
+  amp: true
+  seed: 42
+augment:
+  mode_probs: {first_person: 0.5, inspect: 0.3, part_crop: 0.2}
+  first_person:
+    yaw_deg: [5, 40]
+    pitch_deg: [10, 45]
+    roll_deg: [-12, 12]
+    fov_deg: [60, 100]
+    dist_gunlen: [0.05, 0.6]
+    front_side_prob: 0.15
+  color:
+    hue_max_deg: 15          # hård grænse – assert <= 15
+    saturation: [0.35, 1.4]
+    contrast: [0.7, 1.6]
+    gamma: [0.6, 1.4]
+  occlusion:
+    sticker_prob: 0.5
+    holo_frac: 0.3
+    stattrak_prob: 0.3
+    hand_prob_fp: 0.4
+    hud_prob_fp: 0.5
+retrieval:
+  k: 20
+  tta_flip: true
+  rerank: {enabled: true, matcher: lightglue, max_kp_query: 2048, max_kp_ref: 1024, cache: precomputed}
+detector: {enabled: true, model: IDEA-Research/grounding-dino-tiny, prompt: "a rifle.", threshold: 0.25}
+web: {max_upload_mb: 15, max_megapixels: 50, min_side: 64, save_uploads: false, rate_limit_per_min: 10, conf_threshold: 0.35}
