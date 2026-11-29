@@ -56,3 +56,5 @@ venv/
 # Python-pakning
 *.egg-info/
 .pytest_cache/
+# Lokale noter/eksempler fra spec-arbejdet
+/Prompt/
