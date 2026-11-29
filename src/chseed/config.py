@@ -74,6 +74,12 @@ class TrainCfg(_Strict):
     warmup: int
     amp: bool
     seed: int
+    accum: int = 1               # gradient accumulation (effektiv batch = accum · P · K)
+    grad_clip: float = 1.0
+    ckpt_every: int = 2000
+    val_every: int = 2000
+    log_every: int = 50
+    num_workers: int = -1        # -1 = antal kerner − 1
 
 
 class FirstPersonCfg(_Strict):
@@ -157,6 +163,8 @@ class Config(_Strict):
     retrieval: RetrievalCfg
     detector: DetectorCfg
     web: WebCfg
+    profiles: dict[str, dict] = {}
+    profile: str | None = None
 
     def resolve(self, p: Path | str) -> Path:
         """Gør en config-sti absolut (relativ til repo-roden)."""
@@ -168,10 +176,28 @@ class Config(_Strict):
         return self.resolve(self.paths.artifacts)
 
 
-def load_config(path: Path | str) -> Config:
+def _deep_merge(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = _deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def load_config(path: Path | str, profile: str | None = None) -> Config:
+    """Indlæs config; `profile` (fx "low") flettes oven på fra `profiles:`-sektionen."""
     path = Path(path)
     if not path.is_absolute() and not path.exists():
         path = REPO_ROOT / path
     with open(path, encoding="utf-8") as f:
         raw = yaml.safe_load(f)
+    return config_from_dict(raw, profile)
+
+
+def config_from_dict(raw: dict, profile: str | None = None) -> Config:
+    if profile:
+        profiles = raw.get("profiles", {})
+        if profile not in profiles:
+            raise ValueError(f"Ukendt profil '{profile}' (findes: {list(profiles)})")
+        raw = _deep_merge(raw, profiles[profile])
+        raw["profile"] = profile
     return Config.model_validate(raw)
