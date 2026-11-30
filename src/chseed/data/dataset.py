@@ -29,6 +29,7 @@ class SyntheticGenerator:
         self.cfg = cfg
         self.size = cfg.model.input_size
         self.hard = hard
+        self.raw = False  # True: returnér degraderet crop uden letterbox (samme RNG-forbrug)
         self.bank = RefBank(cfg.artifacts / "refs")
         self.seeds = self.bank.seeds
         self.parts, self.geometry = load_parts(cfg.resolve(cfg.data.parts))
@@ -57,7 +58,8 @@ class SyntheticGenerator:
             import cv2
             s = cap / max(h, w)
             img = cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
-        return letterbox(degrade(img, rng), self.size)
+        out = degrade(img, rng)
+        return out if self.raw else letterbox(out, self.size)
 
     # -------------------------------------------------------------- tilstande
     def sample(self, seed: int, rng: np.random.Generator, mode: str | None = None) -> tuple[np.ndarray, dict]:
@@ -66,8 +68,9 @@ class SyntheticGenerator:
             return self.first_person(seed, rng)
         return self.planar(seed, rng, part_crop=(mode == "part_crop"))
 
-    def first_person(self, seed: int, rng: np.random.Generator) -> tuple[np.ndarray, dict]:
-        import cv2
+    def first_person(self, seed: int, rng: np.random.Generator, full_screen: bool = False) -> tuple[np.ndarray, dict]:
+        """full_screen=True: returnér hele skærmen (ikke beskåret/letterboxet) + sand våben-bbox
+        (bruges til at måle detektorens hit-rate)."""
         fp = self.cfg.augment.first_person
         aspect = [16 / 9, 4 / 3, 1.0][rng.integers(3)]
         long = int(rng.integers(720, 1601))
@@ -100,7 +103,11 @@ class SyntheticGenerator:
         ys, xs = np.nonzero(layer[..., 3] > 0.3)
         if len(xs) == 0:  # ekstremt usandsynligt – fald tilbage til inspect
             return self.planar(seed, rng, part_crop=False)
-        x0, y0, x1, y1 = expand_box((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1), rng.uniform(0, 0.15), W, H)
+        gt = [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
+        if full_screen:
+            x0, y0, x1, y1 = 0, 0, W, H
+        else:
+            x0, y0, x1, y1 = expand_box(gt, rng.uniform(0, 0.15), W, H)
         lay = layer[y0:y1, x0:x1]
         img = composite(self.assets.background(rng, x1 - x0, y1 - y0), lay, rng)
         if rng.random() < self.p_hand:
@@ -118,8 +125,10 @@ class SyntheticGenerator:
             screen[y0:y1, x0:x1] = img
             draw_hud(screen, rng)
             img = screen[y0:y1, x0:x1]
-        return self._finish(img, rng), {"mode": "first_person", "side": side, "crop": [x0, y0, x1, y1],
-                                        "screen": [W, H]}
+        meta = {"mode": "first_person", "side": side, "crop": [x0, y0, x1, y1], "screen": [W, H], "gt_box": gt}
+        if full_screen:
+            return degrade(img, rng), meta
+        return self._finish(img, rng), meta
 
     def planar(self, seed: int, rng: np.random.Generator, part_crop: bool) -> tuple[np.ndarray, dict]:
         import cv2

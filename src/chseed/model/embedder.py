@@ -20,6 +20,12 @@ def pick_device(prefer: str = "auto") -> torch.device:
     if torch.version.hip:
         torch.backends.cudnn.enabled = False
         timm.layers.set_fused_attn(False)
+        # Kun MATH-backenden til SDPA virker (bruges af fx kornia LightGlue og transformers)
+        torch.backends.cuda.enable_flash_sdp(False)
+        torch.backends.cuda.enable_mem_efficient_sdp(False)
+        if hasattr(torch.backends.cuda, "enable_cudnn_sdp"):
+            torch.backends.cuda.enable_cudnn_sdp(False)
+        torch.backends.cuda.enable_math_sdp(True)
     if prefer.startswith("cuda:"):
         return torch.device(prefer)
     best = max(range(torch.cuda.device_count()), key=lambda i: torch.cuda.get_device_properties(i).total_memory)

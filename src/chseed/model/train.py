@@ -96,6 +96,8 @@ def main() -> None:
     ap.add_argument("--iterations", type=int, default=None)
     ap.add_argument("--no-first-person", action="store_true", help="ablation: træn uden first_person-tilstand")
     ap.add_argument("--name", default="")
+    ap.add_argument("--stop-at", type=int, default=None,
+                    help="stop (med validering) efter N iterationer, men behold LR-schedulen for --iterations")
     args = ap.parse_args()
 
     from chseed.eval.evaluate import Evaluator  # undgå cirkulær import
@@ -192,7 +194,8 @@ def main() -> None:
             t_last, wait, n_seen, losses, accs = time.perf_counter(), 0.0, 0, [], []
         if done % t.ckpt_every == 0 or done == t.iterations:
             save(run / "last.pt", done)
-        if done % t.val_every == 0 or done == t.iterations:
+        last = done == t.iterations or done == args.stop_at
+        if done % t.val_every == 0 or last:
             model.eval()
             head.eval()
             res = evaluator.evaluate_finetuned(model, head, sets=("synthetic", "real"), tta=cfg.retrieval.tta_flip)
@@ -213,9 +216,12 @@ def main() -> None:
             if score > best:
                 best = score
                 save(run / "best.pt", done)
-                shutil.copyfile(run / "best.pt", ckpt_dir / "best.pt")
+                if not args.no_first_person and not args.stop_at:  # ablationer overskriver ikke den rigtige model
+                    shutil.copyfile(run / "best.pt", ckpt_dir / "best.pt")
                 print(f"[val] ny best.pt (fp top3 {best:.3f})", flush=True)
-    save(run / "last.pt", t.iterations)
+        if args.stop_at and done >= args.stop_at:
+            break
+    save(run / "last.pt", done)
     log_f.close()
     val_f.close()
     tb.close()
