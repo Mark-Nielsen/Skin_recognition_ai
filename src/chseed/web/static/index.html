@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Case Hardened Seed-finder</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.css">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>AK-47 | Case Hardened <span>seed-finder</span></h1>
+    <p class="lead">Upload et screenshot fra CS2, så får du de 3 mest sandsynlige pattern seeds med referencebilleder til sammenligning.</p>
+  </header>
+
+  <main>
+    <section id="drop" class="drop" tabindex="0" aria-label="Upload billede">
+      <input id="file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
+      <div class="drop-inner">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0-12 4 4m-4-4-4 4M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <p><strong>Træk et billede hertil</strong> eller <button type="button" id="pick" class="link">vælg en fil</button></p>
+        <p class="hint">JPG eller PNG, maks 15 MB. Alle opløsninger og formater (16:9, 1:1, beskåret …) er OK.</p>
+      </div>
+    </section>
+
+    <div id="error" class="banner error" role="alert" hidden></div>
+
+    <section id="work" class="work" hidden>
+      <div class="editor">
+        <div class="editor-head">
+          <h2>Dit billede</h2>
+          <p class="hint">Rammen viser det område, der blev analyseret. Justér den tættere om våbnet, og tryk “Analysér igen”.</p>
+        </div>
+        <div class="crop-wrap"><img id="preview" alt="Uploadet billede"></div>
+        <div class="actions">
+          <button id="again" class="btn primary" type="button" disabled>Analysér igen</button>
+          <button id="reset" class="btn" type="button">Nyt billede</button>
+        </div>
+      </div>
+
+      <div class="results">
+        <div id="loading" class="loading" hidden><span class="spinner"></span> Analyserer billedet …</div>
+        <div id="lowconf" class="banner warn" hidden>Usikkert resultat – prøv et skarpere billede eller beskær tættere om våbnet.</div>
+        <div id="cards" class="cards"></div>
+        <p id="meta" class="hint meta"></p>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="modal" class="modal">
+    <form method="dialog"><button class="close" aria-label="Luk">×</button></form>
+    <h2 id="modal-title"></h2>
+    <div class="modal-grid">
+      <figure><figcaption>Dit billede (analyseret område)</figcaption><canvas id="modal-query"></canvas></figure>
+      <div id="modal-refs" class="modal-refs"></div>
+    </div>
+  </dialog>
+
+  <footer class="foot">Referencerne er renders; in-game-belysning, stickers og slid får farverne til at se anderledes ud. Sammenlign placeringen af blå og guld.</footer>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
