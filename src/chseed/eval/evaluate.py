@@ -144,7 +144,16 @@ def main() -> None:
     ap.add_argument("--no-tta", action="store_true")
     ap.add_argument("--no-detector", action="store_true")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--ablations", action="store_true", help="Fase 5: alle ablationer → artifacts/eval/summary.md")
+    ap.add_argument("--n-screens", type=int, default=150)
+    ap.add_argument("--rerank-n", type=int, default=30, help="syntetiske queries pr. tilstand til re-rank-ablation")
     args = ap.parse_args()
+    if args.ablations:
+        from chseed.eval.ablations import run_ablations
+        cfg = load_config(args.config)
+        p = run_ablations(cfg, Path(args.ckpt or cfg.artifacts / "ckpt" / "best.pt"), args.n_screens, args.rerank_n)
+        print(p.read_text(encoding="utf-8"))
+        return
     from chseed.model.embedder import pick_device
     device = pick_device()
     sets = ("synthetic", "real") if args.set == "both" else (args.set,)
@@ -158,7 +167,7 @@ def main() -> None:
             ap.error("--ckpt eller --baseline kræves")
         from chseed.model.train import load_model
         model, head, cfg, _ = load_model(args.ckpt, device)
-        tta = tta and cfg.retrieval.tta_flip if not args.no_tta else False
+        tta = (not args.no_tta) and cfg.retrieval.tta_flip
         res = Evaluator(cfg, device, use_detector=not args.no_detector).evaluate_finetuned(model, head, sets, tta)
         name = args.out or "finetuned"
     res["settings"] = {"tta": tta, "detector": not args.no_detector, "input_size": cfg.model.input_size,
