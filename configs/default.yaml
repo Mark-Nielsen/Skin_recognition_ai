@@ -58,8 +58,9 @@ augment:
     hud_prob_fp: 0.5
 retrieval:
   k: 20
-  tta_flip: true
-  rerank: {enabled: true, matcher: lightglue, max_kp_query: 2048, max_kp_ref: 1024, cache: precomputed}
+  tta_flip: false            # ablation (Fase 5): forbedrer ikke top-3 (0,931 med vs 0,933 uden)
+  # Re-ranking slået fra: β=0 valgt for både LightGlue og LoFTR; virker ikke på real screenshots (Fase 5)
+  rerank: {enabled: false, matcher: lightglue, max_kp_query: 2048, max_kp_ref: 1024, cache: precomputed}
 detector: {enabled: true, model: IDEA-Research/grounding-dino-tiny, prompt: "a rifle.", threshold: 0.25}
 web: {max_upload_mb: 15, max_megapixels: 50, min_side: 64, save_uploads: false, rate_limit_per_min: 10, conf_threshold: 0.35}
 

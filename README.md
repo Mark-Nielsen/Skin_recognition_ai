@@ -110,6 +110,19 @@ pytest
 Nogle tests springes over, hvis `artifacts/refs/` ikke er bygget (kør `chseed-audit` og
 `chseed-preprocess` først).
 
+## Resultater (checkpoint fra iteration 12 000, profil `low`)
+
+| | Top-1 | Top-3 |
+|---|---|---|
+| Syntetisk val, first-person | 0,990 | **0,999** |
+| Syntetisk val, inspect / del-crop | 0,860 / 0,857 | 0,886 / 0,907 |
+| Real test (seed 555 med sticker, seed 661 med HUD/StatTrak/handske) | 2/2 | 2/2 |
+| Zero-shot DINOv2 (til sammenligning) | 0,002 | 0,006 |
+
+Svartid pr. request: ca. 0,3 s på GPU (RX 9070 XT) og ca. 3 s på CPU (den officielle CPU-build af
+PyTorch). Hele ablationstabellen ligger i `artifacts/eval/summary.md`. Real test har kun 2 billeder,
+så tilføj gerne flere (se nedenfor).
+
 ## Vigtigt at vide
 
 - **Siden i first-person:** højrehåndet first-person viser våbnets venstre side, hvilket svarer til
@@ -117,6 +130,11 @@ Nogle tests springes over, hvis `artifacts/refs/` ikke er bygget (kør `chseed-a
   Fase 0). Sticker og StatTrak sidder in-game på Front-siden.
 - **Re-ranking:** virker på syntetiske queries, men ikke på rigtige screenshots, fordi domænegabet
   mellem de flade renders og in-game-grafikken er for stort. Den er derfor slået fra som standard
-  (`retrieval.rerank.enabled`). Se `artifacts/eval/summary.md`.
+  (`retrieval.rerank.enabled`). Flip-TTA forbedrede heller ikke top-3 og er også slået fra.
+  Se `artifacts/eval/summary.md`.
+- **Sæt kun re-ranking til igen sammen med et nyt index:** når `retrieval.rerank.enabled` sættes
+  til `true`, skal `chseed-build-index` køres igen, så β kalibreres og referencefeatures precomputes.
+- **CPU-hastighed:** ROCm-builden af PyTorch har en langsom CPU-del (ingen MKL). Brug den officielle
+  CPU-build, som Docker-imaget gør, hvis appen skal køre uden GPU.
 - **Sikkerheden er relativ:** procenterne fordeler sig mellem de bedste kandidater og er ikke en
   absolut sandsynlighed for, at svaret er rigtigt.
