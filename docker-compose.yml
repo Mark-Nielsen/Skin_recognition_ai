@@ -1,0 +1,12 @@
+services:
+  seed-finder:
+    build: .
+    image: chseed:latest
+    ports:
+      - "8000:8000"
+    volumes:
+      # Kun det, inferens behøver – read-only
+      - ./artifacts/ckpt/best.pt:/app/artifacts/ckpt/best.pt:ro
+      - ./artifacts/index:/app/artifacts/index:ro
+      - ./artifacts/refs:/app/artifacts/refs:ro
+    restart: unless-stopped

@@ -7,25 +7,39 @@ name = "chseed"
 version = "0.1.0"
 description = "Genkendelse af pattern seed for CS2 AK-47 | Case Hardened ud fra screenshots"
 requires-python = ">=3.11,<3.12"
+# torch/torchvision installeres separat med den rigtige variant (CPU, CUDA eller ROCm) – se README.
 dependencies = [
     "numpy>=1.26",
     "pillow>=10.0",
     "opencv-python-headless>=4.9",
     "pyyaml>=6.0",
     "pydantic>=2.5",
+    "torch>=2.2",
+    "torchvision>=0.17",
+    "timm>=1.0",
+    "transformers>=4.40",
+    "kornia>=0.7.3",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+serve = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "python-multipart>=0.0.9"]
+train = ["tensorboard>=2.15", "matplotlib>=3.8"]
+dev = ["pytest>=8", "httpx>=0.27"]
 
 [project.scripts]
 chseed-audit = "chseed.data.audit:main"
 chseed-preprocess = "chseed.data.preprocess:main"
 chseed-train = "chseed.model.train:main"
 chseed-eval = "chseed.eval.evaluate:main"
+chseed-build-index = "chseed.retrieval.index:main"
+chseed-predict = "chseed.retrieval.predict:main"
+chseed-serve = "chseed.web.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+chseed = ["web/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
