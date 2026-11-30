@@ -32,6 +32,7 @@
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   background: var(--bg);
@@ -92,7 +93,7 @@ h2 { font-size: 1.1rem; margin: 0 0 4px; }
 .ref.top { grid-column: 1 / -1; }
 .ref.matched { border-color: var(--gold); }
 .ref img { display: block; width: 100%; height: auto; }
-.ref span { position: absolute; left: 6px; top: 4px; font-size: .7rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.ref span { position: absolute; right: 6px; bottom: 5px; font-size: .68rem; font-weight: 600; color: var(--muted); background: var(--panel); border-radius: 999px; padding: 1px 7px; text-transform: uppercase; letter-spacing: .04em; opacity: .92; }
 .ref.matched span { color: var(--gold); }
 .meta { margin-top: 10px; }
 
