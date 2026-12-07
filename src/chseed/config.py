@@ -1,8 +1,11 @@
 """Indlæsning og validering af YAML-config.
 
 Relative stier i config fortolkes relativt til repo-roden (ikke cwd), så
-`data.root: "Learning data/AK-47_Case_Hardened"` virker uanset hvorfra en
-kommando køres. Absolutte stier bruges uændret.
+`data.root: "Learning data"` virker uanset hvorfra en kommando køres. Absolutte
+stier bruges uændret.
+
+Kataloget over skins (`configs/items.yaml`) indlæses i `Config.catalog`, så det
+gemmes sammen med config'en i checkpoints.
 """
 from __future__ import annotations
 
@@ -21,10 +24,15 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+View = Literal["front", "back", "top"]
+Mode = Literal["first_person", "inspect", "part_crop"]
+
+
 class DataCfg(_Strict):
-    root: Path
-    views: list[Literal["front", "back", "top"]] = list(VIEWS)
-    parts: Path
+    root: Path                     # mappe med <Skin>_Case_Hardened/{Front,Back,Top}/
+    items: Path = Path("configs/items.yaml")
+    views: list[View] = list(VIEWS)
+    parts: Path                    # håndlavet AK-47-annotering (bruges via items.yaml)
     real_test_dir: Path
     backgrounds_dir: Path
     stickers_dir: Path
@@ -88,7 +96,7 @@ class FirstPersonCfg(_Strict):
     roll_deg: tuple[float, float]
     fov_deg: tuple[float, float]
     dist_gunlen: tuple[float, float]
-    alt_side_prob: float
+    alt_side_prob: float = 0.15   # forældet: styres nu pr. kind i items.yaml
 
 
 class ColorCfg(_Strict):
@@ -115,7 +123,7 @@ class OcclusionCfg(_Strict):
 
 
 class AugmentCfg(_Strict):
-    mode_probs: dict[Literal["first_person", "inspect", "part_crop"], float]
+    mode_probs: dict[Mode, float] | None = None   # forældet: styres nu pr. kind i items.yaml
     first_person: FirstPersonCfg
     color: ColorCfg
     occlusion: OcclusionCfg
@@ -152,6 +160,57 @@ class WebCfg(_Strict):
     cors_origins: list[str] = []
 
 
+class KindCfg(_Strict):
+    first_person: Literal["box", "slab"]
+    alt_side_prob: float
+    stickers: bool
+    stattrak: bool
+    hands: bool
+    star: bool
+    mode_probs: dict[Mode, float]
+    view_probs: dict[View, float]
+    display_views: list[View]
+
+
+class ItemCfg(_Strict):
+    id: str
+    name: str
+    folder: str
+    kind: str
+    parts: Path | None = None
+
+
+class Catalog(_Strict):
+    items: list[ItemCfg]
+    kinds: dict[str, KindCfg]
+
+    @field_validator("items")
+    @classmethod
+    def _unique(cls, v: list[ItemCfg]) -> list[ItemCfg]:
+        ids = [i.id for i in v]
+        if len(set(ids)) != len(ids):
+            raise ValueError("item-id'er skal være unikke")
+        return v
+
+    def model_post_init(self, _ctx) -> None:
+        for i in self.items:
+            if i.kind not in self.kinds:
+                raise ValueError(f"{i.id}: ukendt kind '{i.kind}'")
+
+    def item(self, item_id: str) -> ItemCfg:
+        for i in self.items:
+            if i.id == item_id:
+                return i
+        raise KeyError(item_id)
+
+    def kind(self, item_id: str) -> KindCfg:
+        return self.kinds[self.item(item_id).kind]
+
+    def display_name(self, item_id: str) -> str:
+        it = self.item(item_id)
+        return ("★ " if self.kinds[it.kind].star else "") + f"{it.name} | Case Hardened"
+
+
 class Config(_Strict):
     data: DataCfg
     paths: PathsCfg = PathsCfg()
@@ -163,8 +222,15 @@ class Config(_Strict):
     retrieval: RetrievalCfg
     detector: DetectorCfg
     web: WebCfg
+    catalog: Catalog | None = None
     profiles: dict[str, dict] = {}
     profile: str | None = None
+
+    @property
+    def items(self) -> Catalog:
+        if self.catalog is None:
+            raise RuntimeError("Config uden katalog (gammelt AK-47-checkpoint?) – brug configs/items.yaml")
+        return self.catalog
 
     def resolve(self, p: Path | str) -> Path:
         """Gør en config-sti absolut (relativ til repo-roden)."""
@@ -200,4 +266,10 @@ def config_from_dict(raw: dict, profile: str | None = None) -> Config:
             raise ValueError(f"Ukendt profil '{profile}' (findes: {list(profiles)})")
         raw = _deep_merge(raw, profiles[profile])
         raw["profile"] = profile
+    if raw.get("catalog") is None and raw.get("data", {}).get("items"):
+        p = Path(raw["data"]["items"])
+        p = p if p.is_absolute() else REPO_ROOT / p
+        if p.exists():
+            with open(p, encoding="utf-8") as f:
+                raw = {**raw, "catalog": yaml.safe_load(f)}
     return Config.model_validate(raw)

@@ -8,7 +8,7 @@ from chseed.io import load_rgba
 
 cfg = load_config("configs/default.yaml")
 VIEWS, GEOMETRY = load_parts(cfg.resolve(cfg.data.parts))
-ROOT = cfg.resolve(cfg.data.root)
+ROOT = cfg.resolve(cfg.data.root) / "AK-47_Case_Hardened"
 
 
 def test_required_parts_present():

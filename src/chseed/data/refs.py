@@ -1,6 +1,6 @@
 """Referencebilleder: opdagelse (<root>/{Front,Back,Top}/seed_<N>.webp) og RefBank.
 
-RefBank læser de preprocessede referencer fra `artifacts/refs/` som
+RefBank læser ét skins preprocessede referencer fra `artifacts/refs/<skin>/` som
 memory-mappede stakke (`stack_<view>.npy`, N×H×W×4 uint8). Det deles via
 OS'ens page cache mellem DataLoader-workers uden kopiering eller dekodning.
 """
@@ -39,6 +39,10 @@ def list_seeds(root: Path, view: str) -> tuple[dict[int, Path], list[str]]:
     return dict(sorted(seeds.items())), unmatched
 
 
+def refs_dir(artifacts: Path, item_id: str) -> Path:
+    return Path(artifacts) / "refs" / item_id
+
+
 class RefBank:
     """Adgang til preprocessede referencer + masker. Lazy mmap (sikkert at pickle til workers)."""
 
@@ -48,6 +52,8 @@ class RefBank:
         if not meta_p.exists():
             raise FileNotFoundError(f"{meta_p} mangler – kør chseed-preprocess først")
         meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        self.meta = meta
+        self.item: str | None = meta.get("item")
         self.views = list(meta["views"])
         self.seeds: list[int] = meta["seeds"]
         self._row = {v: {s: i for i, s in enumerate(meta["views"][v]["seeds"])} for v in self.views}
@@ -67,6 +73,9 @@ class RefBank:
                 raise FileNotFoundError(f"{p} mangler – kør chseed-preprocess")
             self._stacks[view] = np.load(p, mmap_mode="r")
         return self._stacks[view]
+
+    def has(self, view: str, seed: int) -> bool:
+        return view in self._row and seed in self._row[view]
 
     def rgba(self, view: str, seed: int) -> np.ndarray:
         """Kopi af referencen (H×W×4 uint8), sikker at modificere."""

@@ -1,6 +1,6 @@
-"""Fase 0 – data-audit af referencebillederne.
+"""Fase 0 – data-audit af referencebillederne (pr. skin i kataloget).
 
-Output i `artifacts/audit/`:
+Output i `artifacts/audit/<skin-id>/` (oversigt i `artifacts/audit/summary.md`):
   report.md / report.json       tal og konklusioner
   fg_mask_<view>.png            template-maske (median af alpha > 127 over seeds)
   info_mask_<view>.png          informationsmaske (255 = pixel varierer mellem seeds)
@@ -140,7 +140,8 @@ def audit_view(root: Path, view: str, cfg: Config, out: Path) -> tuple[dict, dic
 def _contact_sheet(ok: list[tuple[int, np.ndarray]], view: str, cfg: Config, path: Path) -> None:
     rng = np.random.default_rng(cfg.audit.seed)
     idx = sorted(rng.choice(len(ok), size=min(cfg.audit.contact_sheet_n, len(ok)), replace=False))
-    cols = 2 if view == "top" else 4
+    w, h = ok[0][1].shape[1], ok[0][1].shape[0]
+    cols = max(1, min(8, round(2400 / max(w, 1))))
     tiles = []
     for i in idx:
         s, a = ok[i]
@@ -233,22 +234,24 @@ def analyse_geometry(feats: dict, out: Path) -> dict:
     }
 
 
-def make_examples(cfg: Config, root: Path, out: Path) -> list[dict]:
-    """Real-test-billeder side om side med korrekte Front/Back/Top-referencer."""
+def make_examples(cfg: Config, item_id: str, root: Path, views: list[str], out: Path) -> list[dict]:
+    """Real-test-billeder af dette skin side om side med de korrekte referencer."""
     rt = cfg.resolve(cfg.data.real_test_dir)
     labels = rt / "labels.csv"
     if not labels.exists():
         return []
     with open(labels, newline="", encoding="utf-8") as fh:
-        rows = list(csv.DictReader(fh))
+        rows = [r for r in csv.DictReader(fh) if (r.get("item") or "ak-47") == item_id]
+    if not rows:
+        return []
     panels, meta = [], []
     W = 640
-    ref_paths = {v: list_seeds(root, v)[0] for v in ("front", "back", "top")}
+    ref_paths = {v: list_seeds(root, v)[0] for v in views}
     for r in rows:
         q = load_rgb(rt / "images" / r["filename"])
         seed = int(r["seed"])
         refs = []
-        for v in ("front", "back", "top"):
+        for v in views:
             im = open_image(ref_paths[v][seed]).convert("RGBA")
             im = im.resize((W, round(im.height * W / im.width)), Image.Resampling.LANCZOS)
             c = Image.new("RGBA", im.size, (255, 255, 255, 255))
@@ -259,7 +262,7 @@ def make_examples(cfg: Config, root: Path, out: Path) -> list[dict]:
         qi = cv2.resize(q, (round(q.shape[1] * qh / q.shape[0]), qh), interpolation=cv2.INTER_AREA)
         panel = np.hstack([qi, np.full((qh, 10, 3), 255, np.uint8), stack])
         head = np.full((30, panel.shape[1], 3), 255, np.uint8)
-        cv2.putText(head, f"{r['filename']}  (seed {seed}, {r['mode']})  |  refs: Front / Back / Top",
+        cv2.putText(head, f"{r['filename']}  (seed {seed}, {r['mode']})  |  refs: " + " / ".join(views),
                     (6, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1, cv2.LINE_AA)
         panels.append(np.vstack([head, panel]))
         meta.append({"filename": r["filename"], "seed": seed, "size": [int(q.shape[1]), int(q.shape[0])],
@@ -271,10 +274,10 @@ def make_examples(cfg: Config, root: Path, out: Path) -> list[dict]:
 
 
 def write_markdown(rep: dict, path: Path) -> None:
-    L = ["# Fase 0 – data-audit", ""]
+    L = [f"# Fase 0 – data-audit: {rep['name']}", ""]
+    vs = list(rep["views"])
     L += ["## Filer og masker pr. view", "",
-          "| | front | back | top |", "|---|---|---|---|"]
-    vs = ("front", "back", "top")
+          "| | " + " | ".join(vs) + " |", "|---" * (len(vs) + 1) + "|"]
     for key, label in [("n_files", "filer"), ("formats", "format"), ("all_rgba_same_size", "alle RGBA, samme størrelse"),
                        ("unreadable", "ulæselige"), ("duplicate_groups", "dubletter (identisk indhold)"),
                        ("missing_seeds", "manglende seeds"), ("foreground_frac", "forgrund (andel af pixels)"),
@@ -283,7 +286,13 @@ def write_markdown(rep: dict, path: Path) -> None:
                        ("informative_frac_of_foreground", "informative pixels (andel af forgrund)")]:
         L.append(f"| {label} | " + " | ".join(str(rep["views"][v].get(key)) for v in vs) + " |")
     L += ["", f"Seed-interval (alle views): {rep['seed_range']}. Forventet 0–1000.", ""]
-    g = rep["geometry"]
+    g = rep.get("geometry")
+    if not g:
+        L += ["Ingen geometri-analyse (kræver Front, Back og Top samt first_person: box)."]
+        if rep.get("real_test"):
+            L += ["", "## Real test", ""] + [f"- {m['filename']}: seed {m['seed']}" for m in rep["real_test"]]
+        path.write_text("\n".join(L) + "\n", encoding="utf-8")
+        return
     L += ["## Geometri Top ↔ Back/Front (punkt 6)", "", f"Metode: {g['method']}.", "",
           f"- Top → Back: spejlet = **{g['top_to_back'].get('mirrored')}**, "
           f"back_x ≈ {g['top_to_back'].get('x_slope')}·top_x + {g['top_to_back'].get('x_offset')} "
@@ -303,34 +312,63 @@ def write_markdown(rep: dict, path: Path) -> None:
     path.write_text("\n".join(L) + "\n", encoding="utf-8")
 
 
-def run_audit(cfg: Config) -> dict:
-    root = cfg.resolve(cfg.data.root)
-    out = cfg.artifacts / "audit"
+def audit_item(cfg: Config, item_id: str) -> dict:
+    it = cfg.items.item(item_id)
+    root = cfg.resolve(cfg.data.root) / it.folder
+    out = cfg.artifacts / "audit" / item_id
     out.mkdir(parents=True, exist_ok=True)
-    rep: dict = {"data_root": str(root), "views": {}}
+    views = present_views(root)
+    rep: dict = {"item": item_id, "name": cfg.items.display_name(item_id), "data_root": str(root), "views": {}}
     feats = {}
-    for v in cfg.data.views:
-        print(f"[audit] {v} ...", flush=True)
+    for v in views:
+        print(f"[audit] {item_id}/{v} ...", flush=True)
         rep["views"][v], feats[v] = audit_view(root, v, cfg, out)
     all_seeds = sorted(set().union(*(set(f["seeds"]) for f in feats.values())))
     rep["seed_range"] = [all_seeds[0], all_seeds[-1]]
     expected = set(range(all_seeds[0], all_seeds[-1] + 1))
-    for v in cfg.data.views:
+    for v in views:
         rep["views"][v]["missing_seeds"] = sorted(expected - set(feats[v]["seeds"]))
-    if {"top", "back", "front"} <= set(feats):
-        print("[audit] geometri ...", flush=True)
+    if {"top", "back", "front"} <= set(feats) and cfg.items.kind(item_id).first_person == "box":
+        print(f"[audit] {item_id}: geometri ...", flush=True)
         rep["geometry"] = analyse_geometry(feats, out)
-    rep["real_test"] = make_examples(cfg, root, out)
+    rep["real_test"] = make_examples(cfg, item_id, root, views, out)
     (out / "report.json").write_text(json.dumps(rep, indent=2, default=str), encoding="utf-8")
     write_markdown(rep, out / "report.md")
-    print(f"[audit] færdig: {out}")
     return rep
+
+
+def present_views(root: Path) -> list[str]:
+    """De views (front/back/top), der findes som mapper for et skin."""
+    if not root.is_dir():
+        raise FileNotFoundError(f"Datamappen findes ikke: {root} (hent den med Learning data/Data_scraper.py)")
+    names = {d.name.lower() for d in root.iterdir() if d.is_dir()}
+    return [v for v in ("front", "back", "top") if v in names]
+
+
+def run_audit(cfg: Config, item_ids: list[str] | None = None) -> dict:
+    ids = item_ids or [i.id for i in cfg.items.items]
+    reps = {i: audit_item(cfg, i) for i in ids}
+    L = ["# Data-audit – oversigt", "", "| skin | view | filer | størrelse | min IoU | informativ | odd size |",
+         "|---|---|---|---|---|---|---|"]
+    for i, r in reps.items():
+        for v, d in r["views"].items():
+            L.append(f"| {i} | {v} | {d['n_files']} | {d['size'][0]}×{d['size'][1]} | {d['iou_min']} | "
+                     f"{d['informative_frac_of_foreground']} | {d['odd_size']} |")
+        g = r.get("geometry")
+        if g:
+            L.append(f"| {i} | geometri | Top→Front stærk {g['top_to_front']['strong_frac']:.0%}, "
+                     f"Back→Front stærk {g['back_to_front']['strong_frac']:.0%} | | | | |")
+    (cfg.artifacts / "audit" / "summary.md").write_text("\n".join(L) + "\n", encoding="utf-8")
+    print(f"[audit] færdig: {cfg.artifacts / 'audit'}")
+    return reps
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Fase 0: data-audit af referencebillederne")
     ap.add_argument("--config", default="configs/default.yaml")
-    run_audit(load_config(ap.parse_args().config))
+    ap.add_argument("--items", nargs="+", default=None, help="kun disse skin-id'er (standard: alle)")
+    args = ap.parse_args()
+    run_audit(load_config(args.config), args.items)
 
 
 if __name__ == "__main__":

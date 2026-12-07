@@ -1,9 +1,12 @@
-"""Tegn del-annoteringen oven på en reference → artifacts/audit/parts_overlay_<view>.png.
+"""Tegn del-annoteringen oven på en reference → artifacts/audit/<skin>/parts_overlay_<view>.png.
 
 Ikke-informative pixels (informationsmasken) vises dæmpet, så man kan se, om
 delene dækker de rigtige områder.
 
-    python scripts/draw_parts_overlay.py --config configs/default.yaml [--seed 661]
+    python scripts/draw_parts_overlay.py [--items ak-47 karambit] [--seed 661]
+
+Uden --items tegnes alle skins. Delene læses fra artifacts/refs/<skin>/parts.yaml (kør
+chseed-preprocess først); for AK-47 er det en kopi af configs/parts.yaml.
 """
 from __future__ import annotations
 
@@ -50,20 +53,22 @@ def draw(rgba: np.ndarray, vp, info: np.ndarray | None, scale: int) -> np.ndarra
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/default.yaml")
+    ap.add_argument("--items", nargs="+", default=None)
     ap.add_argument("--seed", type=int, default=661)
     args = ap.parse_args()
     cfg = load_config(args.config)
-    views, _ = load_parts(cfg.resolve(cfg.data.parts))
-    root = cfg.resolve(cfg.data.root)
-    out = cfg.artifacts / "audit"
-    out.mkdir(parents=True, exist_ok=True)
-    for v, vp in views.items():
-        rgba = load_rgba(list_seeds(root, v)[0][args.seed])
-        info_p = out / f"info_mask_{v}.png"
-        info = load_info_mask(info_p) if info_p.exists() else None
-        img = draw(rgba, vp, info, scale=2 if v == "top" else 1)
-        cv2.imwrite(str(out / f"parts_overlay_{v}.png"), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
-        print(f"Skrev {out / f'parts_overlay_{v}.png'}")
+    for item_id in args.items or [i.id for i in cfg.items.items]:
+        views, _ = load_parts(cfg.artifacts / "refs" / item_id / "parts.yaml")
+        root = cfg.resolve(cfg.data.root) / cfg.items.item(item_id).folder
+        out = cfg.artifacts / "audit" / item_id
+        out.mkdir(parents=True, exist_ok=True)
+        for v, vp in views.items():
+            rgba = load_rgba(list_seeds(root, v)[0][args.seed])
+            info_p = out / f"info_mask_{v}.png"
+            info = load_info_mask(info_p) if info_p.exists() else None
+            img = draw(rgba, vp, info, scale=2 if rgba.shape[0] < 150 else 1)
+            cv2.imwrite(str(out / f"parts_overlay_{v}.png"), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+        print(f"Skrev {out}/parts_overlay_*.png")
 
 
 if __name__ == "__main__":

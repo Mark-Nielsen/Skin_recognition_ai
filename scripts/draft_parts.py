@@ -18,7 +18,7 @@ import numpy as np
 import yaml
 
 from chseed.config import load_config
-from chseed.data.parts import load_info_mask, mask_to_polygons
+from chseed.data.parts import geometry_from_audit, load_info_mask, mask_to_polygons
 
 # (region-polygon, filter)  filter: "all" | "info" (kun informative pixels) | "noninfo"
 R = list[tuple[list[tuple[int, int]], str]]
@@ -100,7 +100,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/default.yaml")
     cfg = load_config(ap.parse_args().config)
-    audit = cfg.artifacts / "audit"
+    audit = cfg.artifacts / "audit" / "ak-47"
     rep = json.loads((audit / "report.json").read_text(encoding="utf-8"))
     g = rep["geometry"]
     views = {}
@@ -112,21 +112,7 @@ def main() -> None:
             print(f"{view:5s} {n:15s} informative={p['informative']!s:5s} info_frac={p['info_frac']:.2f} "
                   f"polygons={len(p['polygons'])}")
 
-    geometry = {
-        # Den side, man ser i højrehåndet first-person (bekræftet af brugeren efter Fase 0)
-        "first_person_side": "front",
-        # front_x ≈ x_slope · back_x + x_offset (målt på delt/spejlet tekstur; y er ~ens)
-        "back_to_front": {"x_slope": g["back_to_front"]["x_slope"], "x_offset": g["back_to_front"]["x_offset"]},
-        "top": {
-            "back_edge": g["top_edge_adjacent_to_back"],
-            "front_edge": g["top_edge_adjacent_to_front"],
-            # ref_x ≈ x_slope · top_x + x_offset  (negativ slope = Top skal spejles vandret)
-            "back": {"mirror_x": g["top_to_back"]["mirrored"], "x_slope": g["top_to_back"]["x_slope"],
-                     "x_offset": g["top_to_back"]["x_offset"]},
-            "front": {"mirror_x": g["top_to_front"]["mirrored"], "x_slope": g["top_to_front"]["x_slope"],
-                      "x_offset": g["top_to_front"]["x_offset"]},
-        },
-    }
+    geometry = geometry_from_audit(g)  # first-person = Front (bekræftet af brugeren efter Fase 0)
     header = (
         "# Del-annotering pr. view (Fase 0-draft). Gælder for ALLE seeds (silhuetten er pixel-identisk).\n"
         "# Genereret af scripts/draft_parts.py: grove regioner ∩ forgrundsmaske (∩/∖ informationsmaske).\n"

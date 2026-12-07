@@ -1,0 +1,70 @@
+# Katalog over alle Case Hardened-skins, programmet kender.
+# Rækkefølgen bestemmer klasse-indeksene i modellen (klasse = (skin, seed)) – tilføj nye skins til sidst.
+#   id      bruges i URL'er og API'et
+#   folder  mappe under data.root (hentes med "Learning data/Data_scraper.py")
+#   kind    styrer generatoren (se kinds nedenfor)
+#   parts   valgfri håndlavet del-annotering; ellers laves dele automatisk i chseed-preprocess
+items:
+  - {id: ak-47, name: AK-47, folder: AK-47_Case_Hardened, kind: rifle, parts: configs/parts.yaml}
+  - {id: five-seven, name: Five-SeveN, folder: Five-SeveN_Case_Hardened, kind: pistol}
+  - {id: mac-10, name: MAC-10, folder: MAC-10_Case_Hardened, kind: smg}
+  - {id: hydra-gloves, name: Hydra Gloves, folder: Hydra_Gloves_Case_Hardened, kind: gloves}
+  - {id: bayonet, name: Bayonet, folder: Bayonet_Case_Hardened, kind: knife}
+  - {id: bowie-knife, name: Bowie Knife, folder: Bowie_Knife_Case_Hardened, kind: knife}
+  - {id: butterfly-knife, name: Butterfly Knife, folder: Butterfly_Knife_Case_Hardened, kind: knife}
+  - {id: classic-knife, name: Classic Knife, folder: Classic_Knife_Case_Hardened, kind: knife}
+  - {id: falchion-knife, name: Falchion Knife, folder: Falchion_Knife_Case_Hardened, kind: knife}
+  - {id: flip-knife, name: Flip Knife, folder: Flip_Knife_Case_Hardened, kind: knife}
+  - {id: gut-knife, name: Gut Knife, folder: Gut_Knife_Case_Hardened, kind: knife}
+  - {id: huntsman-knife, name: Huntsman Knife, folder: Huntsman_Knife_Case_Hardened, kind: knife}
+  - {id: karambit, name: Karambit, folder: Karambit_Case_Hardened, kind: knife}
+  - {id: kukri-knife, name: Kukri Knife, folder: Kukri_Knife_Case_Hardened, kind: knife}
+  - {id: navaja-knife, name: Navaja Knife, folder: Navaja_Knife_Case_Hardened, kind: knife}
+  - {id: nomad-knife, name: Nomad Knife, folder: Nomad_Knife_Case_Hardened, kind: knife}
+  - {id: paracord-knife, name: Paracord Knife, folder: Paracord_Knife_Case_Hardened, kind: knife}
+  - {id: skeleton-knife, name: Skeleton Knife, folder: Skeleton_Knife_Case_Hardened, kind: knife}
+  - {id: stiletto-knife, name: Stiletto Knife, folder: Stiletto_Knife_Case_Hardened, kind: knife}
+  - {id: survival-knife, name: Survival Knife, folder: Survival_Knife_Case_Hardened, kind: knife}
+  - {id: talon-knife, name: Talon Knife, folder: Talon_Knife_Case_Hardened, kind: knife}
+  - {id: ursus-knife, name: Ursus Knife, folder: Ursus_Knife_Case_Hardened, kind: knife}
+
+# Hvordan hver slags genstand genereres og vises.
+#   first_person   box  = pseudo-3D-kassemodel (kræver Top-view med målbar geometri; ellers slab)
+#                  slab = Front/Back som skrå plade i en fuld skærm
+#   alt_side_prob  sandsynlighed for at first-person viser Back i stedet for Front
+#   view_probs     view-fordeling i inspect/part_crop (manglende views springes over)
+#   display_views  views, der vises som referencer på hjemmesiden
+#   star           ★ foran navnet (som på Steam-markedet for knive og handsker)
+kinds:
+  rifle: &gun
+    first_person: box
+    alt_side_prob: 0.15
+    stickers: true
+    stattrak: true
+    hands: true
+    star: false
+    mode_probs: {first_person: 0.5, inspect: 0.3, part_crop: 0.2}
+    view_probs: {front: 0.4, back: 0.4, top: 0.2}
+    display_views: [front, back, top]
+  pistol: *gun
+  smg: *gun
+  knife:
+    first_person: slab
+    alt_side_prob: 0.5
+    stickers: false
+    stattrak: false
+    hands: true
+    star: true
+    mode_probs: {first_person: 0.4, inspect: 0.35, part_crop: 0.25}
+    view_probs: {front: 0.47, back: 0.47, top: 0.06}
+    display_views: [front, back]
+  gloves:
+    first_person: slab
+    alt_side_prob: 0.5
+    stickers: false
+    stattrak: false
+    hands: false
+    star: true
+    mode_probs: {first_person: 0.3, inspect: 0.4, part_crop: 0.3}
+    view_probs: {front: 0.5, back: 0.5}
+    display_views: [front, back]

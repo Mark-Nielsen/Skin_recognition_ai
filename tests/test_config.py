@@ -13,7 +13,7 @@ def _raw():
 
 def test_default_config_loads_and_resolves_paths():
     cfg = load_config("configs/default.yaml")
-    assert cfg.resolve(cfg.data.root) == REPO_ROOT / "Learning data" / "AK-47_Case_Hardened"
+    assert cfg.resolve(cfg.data.root) == REPO_ROOT / "Learning data"
     assert cfg.resolve(REPO_ROOT).is_absolute()
 
 
@@ -29,3 +29,14 @@ def test_input_size_must_be_divisible_by_14():
     raw["model"]["input_size"] = 450
     with pytest.raises(ValidationError):
         Config.model_validate(raw)
+
+
+def test_catalog_loaded():
+    cfg = load_config("configs/default.yaml")
+    ids = [i.id for i in cfg.items.items]
+    assert len(ids) == 22 and ids[0] == "ak-47" and len(set(ids)) == 22
+    assert cfg.items.display_name("karambit") == "★ Karambit | Case Hardened"
+    assert cfg.items.display_name("ak-47") == "AK-47 | Case Hardened"
+    assert cfg.items.kind("hydra-gloves").display_views == ["front", "back"]
+    for it in cfg.items.items:
+        assert (cfg.resolve(cfg.data.root) / it.folder).name.endswith("_Case_Hardened")

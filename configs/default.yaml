@@ -1,7 +1,8 @@
 data:
-  root: "Learning data/AK-47_Case_Hardened"
+  root: "Learning data"         # <Skin>_Case_Hardened/{Front,Back,Top}/seed_<N>.webp
+  items: configs/items.yaml     # katalog over skins (rækkefølge = klasse-indeks)
   views: [front, back, top]
-  parts: configs/parts.yaml
+  parts: configs/parts.yaml     # håndlavet AK-47-annotering
   real_test_dir: data/real_test
   backgrounds_dir: data/backgrounds
   stickers_dir: data/stickers
@@ -37,14 +38,13 @@ train:
   log_every: 50
   num_workers: -1            # -1 = antal kerner − 1
 augment:
-  mode_probs: {first_person: 0.5, inspect: 0.3, part_crop: 0.2}
+  # Tilstands- og view-fordeling samt first-person-side styres pr. kind i configs/items.yaml
   first_person:
     yaw_deg: [10, 50]         # spec: 5–40; udvidet efter måling af in-game-hældning (~37°)
     pitch_deg: [8, 40]        # spec: 10–45
     roll_deg: [-12, 12]
     fov_deg: [60, 100]
     dist_gunlen: [0.05, 0.6]
-    alt_side_prob: 0.15       # sandsynlighed for at se Back-siden i stedet for Front (first-person = Front)
   color:
     hue_max_deg: 15          # hård grænse – assert <= 15
     saturation: [0.35, 1.4]
@@ -61,7 +61,7 @@ retrieval:
   tta_flip: false            # ablation (Fase 5): forbedrer ikke top-3 (0,931 med vs 0,933 uden)
   # Re-ranking slået fra: β=0 valgt for både LightGlue og LoFTR; virker ikke på real screenshots (Fase 5)
   rerank: {enabled: false, matcher: lightglue, max_kp_query: 2048, max_kp_ref: 1024, cache: precomputed}
-detector: {enabled: true, model: IDEA-Research/grounding-dino-tiny, prompt: "a rifle.", threshold: 0.25}
+detector: {enabled: true, model: IDEA-Research/grounding-dino-tiny, prompt: "a gun. a knife. a glove.", threshold: 0.25}
 web: {max_upload_mb: 15, max_megapixels: 50, min_side: 64, save_uploads: false, rate_limit_per_min: 10, conf_threshold: 0.35}
 
 # Profiler flettes oven på ovenstående med --profile <navn>.
@@ -69,6 +69,8 @@ profiles:
   # Lav-ressource: ViT-S ved 336 px. Bruges uden CUDA-GPU – og på AMD/ROCm (RX 9070 XT),
   # hvor flash/efficient-attention mangler: 448 px × 96 giver ~0,9 s/step (≈10 t for 40k),
   # 336 px × 64 giver ~0,25 s/step på GPU'en og bliver data-bundet (~0,45 s/step).
+  # Alle 22 skins (22 022 klasser): K=1 giver flest forskellige klasser pr. step (ArcFace behøver
+  # ikke par), og val køres sjældnere, fordi val-sættet er 16,5k billeder.
   low:
     model: {backbone: vit_small_patch14_dinov2.lvd142m, input_size: 336}
-    train: {P: 32, K: 2, accum: 1, iterations: 20000}
+    train: {P: 64, K: 1, accum: 1, iterations: 50000, val_every: 5000, ckpt_every: 2500}
