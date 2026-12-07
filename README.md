@@ -1,18 +1,34 @@
-# chseed – AK-47 | Case Hardened seed-finder
+# chseed – Case Hardened Pattern Finder (CS2)
 
-Upload et CS2-screenshot (`.jpg`/`.png`) af en **AK-47 | Case Hardened**. Programmet svarer med
-de **3 mest sandsynlige pattern seeds**, deres relative sikkerhed og Front/Back/Top-referencebilleder,
-så du selv kan sammenligne. Den fulde specifikation står i [SPEC.md](SPEC.md).
+Upload et CS2-screenshot (`.jpg`/`.png`) af et **hvilket som helst Case Hardened-skin**. Programmet
+genkender selv, hvilket af de 22 skins det er (AK-47, Five-SeveN, MAC-10, Hydra Gloves og 18 knive),
+og svarer med de **3 mest sandsynlige pattern seeds** for skinnet, deres relative sikkerhed og
+referencebilleder, så du selv kan sammenligne. Hjemmesiden er på engelsk, så den kan bruges af
+internationale brugere. Den oprindelige specifikation (kun AK-47) står i [SPEC.md](SPEC.md).
 
 ```
-upload → validering → våben-crop (Grounding DINO, kan justeres i UI'et)
-       → DINOv2 + sub-center ArcFace (1 klasse pr. seed) + flip-TTA → top-K
-       → (valgfri re-ranking med lokal feature matching) → kalibreret top-3
+upload → validering → crop (Grounding DINO "a gun. a knife. a glove.", kan justeres i UI'et)
+       → DINOv2 + sub-center ArcFace (1 klasse pr. (skin, seed) = 22 022 klasser)
+       → skin = skinnet med højeste klassescore (kan vælges manuelt i UI'et)
+       → top-3 seeds inden for skinnet → kalibreret sikkerhed
 ```
 
 Modellen trænes udelukkende på **syntetiske queries**, der genereres fra ét referencebillede pr.
-(seed, view): pseudo-3D first-person-renders, inspect-views og tætte del-crops med stickers,
-StatTrak, hænder, HUD, belysning og kompression. Real-screenshots bruges kun til evaluering.
+(skin, seed, view): pseudo-3D first-person-renders (kassemodel for våben, skrå plade for knive og
+handsker), inspect-views og tætte del-crops med stickers, StatTrak, hænder, HUD, belysning og
+kompression. Real-screenshots bruges kun til evaluering.
+
+### Skins
+
+Alle Case Hardened-skins i CS2, som [dispattern](https://dispattern.com) har renders af (22 af 24).
+M9 Bayonet og Shadow Daggers findes ikke der og er derfor ikke med. Kataloget står i
+[configs/items.yaml](configs/items.yaml) – rækkefølgen er klasse-indekset, så nye skins tilføjes til sidst.
+
+| Kind | Skins | First-person i generatoren | Referencer |
+|---|---|---|---|
+| rifle/pistol/smg | AK-47, Five-SeveN, MAC-10 | kassemodel (AK-47: håndlavede dele; øvrige: automatisk ud fra målt Top-geometri) | Front, Back, Top |
+| knife | Bayonet, Bowie, Butterfly, Classic, Falchion, Flip, Gut, Huntsman, Karambit, Kukri, Navaja, Nomad, Paracord, Skeleton, Stiletto, Survival, Talon, Ursus | skrå plade (Front eller Back) | Front, Back (Top bruges sjældent i træning) |
+| gloves | Hydra Gloves | skrå plade + dækkende våben | Front (håndrygge), Back (håndflader) |
 
 ## Installation
 
@@ -37,23 +53,28 @@ uv pip install --python .venv/Scripts/python.exe -e ".[serve,train,dev]"
 integrerede Radeon-GPU, som crasher) og slår MIOpen og fused attention fra, da de fejler på gfx1201
 med ROCm 7.14. Der findes ingen flash-attention, så brug træningsprofilen `low` (se nedenfor).
 
-Træningsdata skal ligge i `Learning data/AK-47_Case_Hardened/{Front,Back,Top}/seed_<N>.webp`
-(hentes med `Learning data/Data_scraper.py`). Mappen er read-only for koden og er ikke i git.
+Træningsdata skal ligge i `Learning data/<Skin>_Case_Hardened/{Front,Back,Top}/seed_<N>.webp`
+og hentes med `python "Learning data/Data_scraper.py"` (ca. 65 000 billeder, 4,7 GB; kan genoptages,
+`--only Karambit` henter ét skin). Mappen er read-only for koden og er ikke i git.
+
+**Diskplads:** `artifacts/refs/` fylder ca. 32 GB, fordi preprocessing skriver ukomprimerede
+memmap-stakke til generatoren (31 GB). Inferens og web bruger kun visningskopierne og maskerne (< 1 GB).
 
 ## Hele flowet
 
 | Fase | Kommando | Output |
 |---|---|---|
-| 0 – data-audit | `chseed-audit` | `artifacts/audit/report.md`, masker, kontaktark, `examples.png` |
-| 0 – del-annotering | `python scripts/draft_parts.py` + `python scripts/draw_parts_overlay.py` | `configs/parts.yaml`, `artifacts/audit/parts_overlay_*.png` |
-| 1 – preprocessing | `chseed-preprocess` | `artifacts/refs/` (PNG + memmap-stakke + masker) |
-| 2 – generator (visuel kontrol) | `python scripts/dump_augment_grid.py --n 64 --mode all\|first_person\|inspect\|part_crop` | `artifacts/augment/` |
+| 0 – data-audit | `chseed-audit [--items karambit ...]` | `artifacts/audit/<skin>/report.md`, masker, kontaktark; `artifacts/audit/summary.md` |
+| 0 – del-annotering (kun AK-47) | `python scripts/draft_parts.py` | `configs/parts.yaml` (øvrige skins får automatiske dele) |
+| 1 – preprocessing | `chseed-preprocess [--items ...]` | `artifacts/refs/<skin>/` (memmap-stakke, masker, `parts.yaml`, visningskopier) |
+| 1 – kontrol af dele | `python scripts/draw_parts_overlay.py [--items ...]` | `artifacts/audit/<skin>/parts_overlay_*.png` |
+| 2 – generator (visuel kontrol) | `python scripts/dump_augment_grid.py --n 64 --mode all\|first_person\|inspect\|part_crop [--items ...]` | `artifacts/augment/` |
 | 3a – zero-shot baseline | `chseed-eval --baseline --profile low` | `artifacts/eval/baseline.json` |
-| 3b – træning | `chseed-train --profile low` (`--resume artifacts/runs/<run>/last.pt`) | `artifacts/runs/<tid>/`, `artifacts/ckpt/best.pt` |
+| 3b – træning | `chseed-train --profile low --init artifacts/ckpt/best_ak47.pt --name multi` | `artifacts/runs/<tid>/`, `artifacts/ckpt/best.pt` |
 | 3 – kurver | `python scripts/plot_training.py artifacts/runs/<run>` | `<run>/curves.png` |
 | 6 – index + kalibrering | `chseed-build-index --ckpt artifacts/ckpt/best.pt` | `artifacts/index/meta.json` |
 | 5 – evaluering | `chseed-eval --ckpt artifacts/ckpt/best.pt --set both` · `chseed-eval --ablations` | `artifacts/eval/finetuned.json`, `summary.md` |
-| 6 – debug | `chseed-predict --image <sti>` | top-3 i terminalen |
+| 6 – debug | `chseed-predict --image <sti> [--item karambit]` | skin + top-3 i terminalen |
 | 7/8 – web | `chseed-serve` → http://127.0.0.1:8000 | |
 
 Alle kommandoer tager `--config configs/default.yaml` (standard). `--profile low` bruger
@@ -61,7 +82,11 @@ lav-ressource-profilen (ViT-S, 336 px, P=32), som er den, der er trænet på RX 
 Relative stier i config fortolkes fra repo-roden, så kommandoerne virker fra enhver mappe.
 
 Ablationen *uden first_person-tilstand* kræver et ekstra run:
-`chseed-train --profile low --no-first-person --stop-at 4000 --name noFP`.
+`chseed-train --profile low --init artifacts/ckpt/best_ak47.pt --no-first-person --stop-at 5000 --name noFP`.
+
+`--init` starter fra AK-47-modellen (`artifacts/ckpt/best_ak47.pt`): backbone og AK-47's 1001
+klassevægte kopieres, og de 21 021 nye klasser initialiseres ved *imprinting* (gennemsnitlig
+embedding af 2 syntetiske samples pr. klasse, `artifacts/imprint/`). Uden `--init` trænes fra DINOv2.
 
 ## Web-appen
 
@@ -71,14 +96,22 @@ chseed-serve --host 0.0.0.0 --port 8000
 
 - Upload via drag-and-drop, filvælger eller indsæt (Ctrl+V). Kun `.jpg`, `.jpeg` og `.png`,
   maks 15 MB og 50 megapixel, korteste side ≥ 64 px. Alle opløsninger og formater er OK.
-- Billedet analyseres straks. Rammen viser det område, der blev analyseret. Træk den tættere
-  om våbnet og tryk **Analysér igen**.
-- Hvert resultatkort viser seed, relativ sikkerhed og de tre referencer. Det view med flest
-  matches er fremhævet, når re-ranking er slået til. Klik for stor visning.
-- Et gult banner vises, når resultatet er usikkert.
+- Billedet analyseres straks. Øverst vises det genkendte skin og dets sikkerhed. Er det forkert,
+  vælges det rigtige i dropdown-menuen (*Wrong skin?*), og billedet analyseres igen for det skin.
+- Rammen viser det område, der blev analyseret. Træk den tættere om skinnet og tryk **Analyse again**.
+- Hvert resultatkort viser seed, relativ sikkerhed og skinnets referencer (våben: Front/Back/Top,
+  knive og handsker: Front/Back). Klik for stor visning.
+- Et gult banner vises, når resultatet er usikkert (også når skinnet er usikkert).
 
-API: `GET /api/health`, `POST /api/predict` (multipart `file` + valgfri `crop` som JSON
-`{"x","y","w","h"}` i originale pixels), `GET /api/reference/{front|back|top}/{seed}`.
+API (fejlbeskeder på engelsk som `{"error": "..."}`):
+
+- `GET /api/health`
+- `GET /api/items` → `[{"id", "name", "kind", "views"}]`
+- `POST /api/predict` – multipart `file` + valgfri `crop` som JSON `{"x","y","w","h"}` i originale
+  pixels + valgfri `item` (skin-id, springer skin-genkendelsen over). Svar: `item` (`id`, `name`,
+  `probability`), `item_forced`, `item_candidates` (top-3 skins), `results` (top-3 seeds),
+  `crop_used`, `auto_crop`, `low_confidence`, `timing_ms`.
+- `GET /api/reference/{item}/{front|back|top}/{seed}` → WebP.
 
 ## Docker (CPU)
 
@@ -92,8 +125,9 @@ Træningsdata er ikke med i imaget.
 
 ## Flere testdata
 
-- **Real-test-screenshots med kendt seed:** læg dem i `data/real_test/images/`, og tilføj en linje i
-  `data/real_test/labels.csv`. Se [data/README.md](data/README.md). Målet er 50–200 billeder med
+- **Real-test-screenshots med kendt skin og seed:** læg dem i `data/real_test/images/`, og tilføj en
+  linje (med skin-id) i `data/real_test/labels.csv`. Se [data/README.md](data/README.md). Der er
+  indtil videre kun 2 AK-47-billeder – screenshots af knive, handsker og pistoler mangler. Målet er 50–200 billeder med
   blandet first-person/inspect, med og uden stickers. De må aldrig bruges til træning eller valg af
   checkpoint.
 - **Baggrunde:** CS2-map-screenshots uden våben i `data/backgrounds/`.
@@ -126,7 +160,7 @@ så tilføj gerne flere (se nedenfor).
 ## Vigtigt at vide
 
 - **Siden i first-person:** højrehåndet first-person viser våbnets venstre side, hvilket svarer til
-  **Front**-referencen. Top-strimlens øverste kant støder op til Back, den nederste til Front (målt i
+  **Front**-referencen (antaget ens for Five-SeveN og MAC-10; knive og handsker trænes med begge sider). Top-strimlens øverste kant støder op til Back, den nederste til Front (målt i
   Fase 0). Sticker og StatTrak sidder in-game på Front-siden.
 - **Re-ranking:** virker på syntetiske queries, men ikke på rigtige screenshots, fordi domænegabet
   mellem de flade renders og in-game-grafikken er for stort. Den er derfor slået fra som standard
