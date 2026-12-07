@@ -189,7 +189,7 @@ def main() -> None:
     nw = t.num_workers if t.num_workers >= 0 else max(1, (os.cpu_count() or 2) - 1)
     ds = PKBatches(cfg, classes, t.P, t.K, base_seed=t.seed * 1_000_003 + start, mode_probs=mode_probs)
     loader = DataLoader(ds, batch_size=None, num_workers=nw, pin_memory=device.type == "cuda",
-                        prefetch_factor=4 if nw else None, persistent_workers=nw > 0)
+                        prefetch_factor=2 if nw else None, persistent_workers=nw > 0)
     evaluator = Evaluator(cfg, device, classes=classes)
     from torch.utils.tensorboard import SummaryWriter
     tb = SummaryWriter(str(run / "tb"))

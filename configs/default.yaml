@@ -73,4 +73,5 @@ profiles:
   # ikke par), og val køres sjældnere, fordi val-sættet er 16,5k billeder.
   low:
     model: {backbone: vit_small_patch14_dinov2.lvd142m, input_size: 336}
-    train: {P: 64, K: 1, accum: 1, iterations: 50000, val_every: 5000, ckpt_every: 2500}
+    # 10 workers: hver worker bruger ~1 GB privat hukommelse (torch); 15 sprængte commit-grænsen.
+    train: {P: 64, K: 1, accum: 1, iterations: 50000, val_every: 5000, ckpt_every: 2500, num_workers: 10}
