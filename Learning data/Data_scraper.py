@@ -92,6 +92,22 @@ def _request(url: str, method: str = "GET") -> tuple[int, bytes, str]:
         return r.status, (r.read() if method == "GET" else b""), r.headers.get("Content-Type", "")
 
 
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def png_to_webp(data: bytes) -> bytes | None:
+    """Konvertér PNG til tabsfri WebP (kræver Pillow; ellers None)."""
+    try:
+        import io
+
+        from PIL import Image
+    except ImportError:
+        return None
+    buf = io.BytesIO()
+    Image.open(io.BytesIO(data)).save(buf, "WEBP", lossless=True)
+    return buf.getvalue()
+
+
 def exists(url: str) -> bool:
     try:
         return _request(url, "HEAD")[0] == 200
@@ -107,6 +123,10 @@ def download(skin: Skin, view: str, seed: int) -> str:
     for attempt in range(RETRIES):
         try:
             status, data, ctype = _request(url)
+            if data[:8] == PNG_MAGIC:  # enkelte filer leveres som PNG trods .webp-navnet
+                data = png_to_webp(data)
+                if data is None:
+                    return f"PNG i stedet for WebP (installér Pillow for at konvertere): {url}"
             if "image/" not in ctype or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
                 return f"ugyldigt indhold ({ctype}): {url}"
             path.parent.mkdir(parents=True, exist_ok=True)
