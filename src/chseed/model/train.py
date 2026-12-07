@@ -1,10 +1,14 @@
-"""Fase 3b – fine-tuning: DINOv2 + sub-center ArcFace på syntetiske queries.
+"""Fase 3b – fine-tuning: DINOv2 + sub-center ArcFace på syntetiske queries (alle skins).
 
-    chseed-train --config configs/default.yaml [--profile low] [--resume ckpt] [--no-first-person]
+    chseed-train --profile low [--init artifacts/ckpt/best_ak47.pt] [--resume ckpt] [--no-first-person]
 
-Iterationsbaseret: hvert step er en frisk PK-batch fra generatoren. Validering hvert
-`val_every` step på det faste syntetiske val-sæt; best.pt vælges på syntetisk first_person
-top-3. Real test logges, men bruges ALDRIG til valg.
+Én klasse pr. (skin, seed) – 22 skins × 1001 seeds. Iterationsbaseret: hvert step er en frisk
+PK-batch fra generatoren. Validering hvert `val_every` step på det faste syntetiske val-sæt;
+best.pt vælges på syntetisk top-3 over alle tilstande. Real test logges, men bruges ALDRIG til valg.
+
+--init: warm start fra et tidligere checkpoint (fx AK-47-modellen). Backbone/projektion kopieres;
+klassevægte for klasser, checkpointet kender, kopieres, og alle andre initialiseres ved
+"imprinting": gennemsnittet af embeddings af 2 syntetiske samples pr. klasse.
 """
 from __future__ import annotations
 
@@ -25,8 +29,7 @@ import yaml
 from torch.utils.data import DataLoader
 
 from chseed.config import Config, config_from_dict, load_config
-from chseed.data.dataset import PKBatches
-from chseed.data.refs import RefBank
+from chseed.data.dataset import PKBatches, catalog_classes
 from chseed.model.embedder import Embedder, pick_device
 from chseed.model.losses import SubCenterArcFace
 
@@ -37,14 +40,58 @@ def build_model(cfg: Config, n_classes: int, pretrained: bool = True) -> tuple[E
     return m, h
 
 
+def ckpt_classes(ck: dict) -> list[tuple[str, int]]:
+    """Klasserne i et checkpoint. Ældre AK-47-checkpoints har kun en seed-liste."""
+    if "classes" in ck:
+        return [(str(i), int(s)) for i, s in ck["classes"]]
+    return [("ak-47", int(s)) for s in ck["seeds"]]
+
+
 def load_model(ckpt_path: Path | str, device: torch.device):
-    """→ (embedder, head, cfg, seeds). Bruger config'en, der er gemt i checkpointet."""
+    """→ (embedder, head, cfg, classes). Bruger config'en, der er gemt i checkpointet."""
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = config_from_dict(ck["config"])
-    model, head = build_model(cfg, len(ck["seeds"]), pretrained=False)
+    classes = ckpt_classes(ck)
+    model, head = build_model(cfg, len(classes), pretrained=False)
     model.load_state_dict(ck["model"])
     head.load_state_dict(ck["head"])
-    return model.to(device).eval(), head.to(device).eval(), cfg, ck["seeds"]
+    return model.to(device).eval(), head.to(device).eval(), cfg, classes
+
+
+@torch.no_grad()
+def warm_start(model: Embedder, head: SubCenterArcFace, cfg: Config, classes: list, init: Path | str,
+               device: torch.device) -> dict:
+    """Kopiér backbone + kendte klassevægte fra `init`; imprint resten (se modul-docstring)."""
+    from chseed.eval.synthetic_val import build_imprint_set, load_images, read_index
+
+    ck = torch.load(init, map_location="cpu", weights_only=False)
+    model.load_state_dict(ck["model"])
+    old = {c: i for i, c in enumerate(ckpt_classes(ck))}
+    k = head.k
+    W_old = ck["head"]["weight"].view(-1, k, head.weight.shape[1])
+    W = head.weight.data.view(-1, k, head.weight.shape[1])
+    copied = [j for j, c in enumerate(classes) if c in old]
+    for j in copied:
+        W[j] = W_old[old[classes[j]]].to(W)
+    rows = read_index(build_imprint_set(cfg))
+    idx = {c: j for j, c in enumerate(classes)}
+    todo = set(range(len(classes))) - set(copied)
+    rows = [r for r in rows if idx[(r["item"], r["seed"])] in todo]
+    model.to(device).eval()
+    sums = torch.zeros(len(classes), W.shape[2], device=device)
+    amp = device.type == "cuda"
+    for i in range(0, len(rows), 128):
+        b = rows[i:i + 128]
+        x = torch.from_numpy(load_images([r["path"] for r in b])).permute(0, 3, 1, 2).to(device)
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp):
+            e = model(x).float()
+        sums.index_add_(0, torch.tensor([idx[(r["item"], r["seed"])] for r in b], device=device), e)
+    proto = torch.nn.functional.normalize(sums, dim=1).cpu()
+    g = torch.Generator().manual_seed(0)
+    for j in todo:
+        W[j] = proto[j][None] + 0.02 * torch.randn(k, W.shape[2], generator=g)
+    model.train()
+    return {"init": str(init), "copied": len(copied), "imprinted": len(todo)}
 
 
 def param_groups(model: Embedder, head: SubCenterArcFace, cfg: Config) -> list[dict]:
@@ -93,6 +140,7 @@ def main() -> None:
     ap.add_argument("--config", default="configs/default.yaml")
     ap.add_argument("--profile", default=None)
     ap.add_argument("--resume", default=None)
+    ap.add_argument("--init", default=None, help="warm start fra checkpoint (backbone + kendte klasser)")
     ap.add_argument("--iterations", type=int, default=None)
     ap.add_argument("--no-first-person", action="store_true", help="ablation: træn uden first_person-tilstand")
     ap.add_argument("--name", default="")
@@ -111,10 +159,8 @@ def main() -> None:
     device = pick_device()
     if device.type == "cpu":
         print("[train] ADVARSEL: ingen GPU fundet – brug --profile low")
-    seeds = RefBank(cfg.artifacts / "refs").seeds
-    mode_probs = dict(cfg.augment.mode_probs)
-    if args.no_first_person:
-        mode_probs["first_person"] = 0.0
+    classes = catalog_classes(cfg)
+    mode_probs = {"first_person": 0.0} if args.no_first_person else None
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S") + (f"_{args.name}" if args.name else "")
     run = cfg.artifacts / "runs" / stamp
@@ -123,7 +169,11 @@ def main() -> None:
     (run / "config.yaml").write_text(yaml.safe_dump(cfg_dump, sort_keys=False, allow_unicode=True), encoding="utf-8")
     (run / "git_hash.txt").write_text(git_hash() + "\n", encoding="utf-8")
 
-    model, head = build_model(cfg, len(seeds))
+    model, head = build_model(cfg, len(classes))
+    if args.init and not args.resume:
+        info = warm_start(model, head, cfg, classes, args.init, device)
+        (run / "init.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
+        print(f"[train] warm start: {info}", flush=True)
     model.to(device)
     head.to(device)
     opt = torch.optim.AdamW(param_groups(model, head, cfg), betas=(0.9, 0.999))
@@ -137,10 +187,10 @@ def main() -> None:
         print(f"[train] genoptager fra iteration {start}")
 
     nw = t.num_workers if t.num_workers >= 0 else max(1, (os.cpu_count() or 2) - 1)
-    ds = PKBatches(cfg, t.P, t.K, base_seed=t.seed * 1_000_003 + start, mode_probs=mode_probs)
+    ds = PKBatches(cfg, classes, t.P, t.K, base_seed=t.seed * 1_000_003 + start, mode_probs=mode_probs)
     loader = DataLoader(ds, batch_size=None, num_workers=nw, pin_memory=device.type == "cuda",
                         prefetch_factor=4 if nw else None, persistent_workers=nw > 0)
-    evaluator = Evaluator(cfg, device)
+    evaluator = Evaluator(cfg, device, classes=classes)
     from torch.utils.tensorboard import SummaryWriter
     tb = SummaryWriter(str(run / "tb"))
     log_f = open(run / "train_log.csv", "a", newline="", encoding="utf-8")
@@ -153,10 +203,11 @@ def main() -> None:
 
     def save(path: Path, it: int) -> None:
         torch.save({"model": model.state_dict(), "head": head.state_dict(), "opt": opt.state_dict(),
-                    "iteration": it, "best": best, "config": cfg_dump, "seeds": seeds,
+                    "iteration": it, "best": best, "config": cfg_dump,
+                    "classes": [list(c) for c in classes],
                     "git": git_hash()}, path)
 
-    print(f"[train] {device} | profil={cfg.profile} | input={cfg.model.input_size} | P×K={t.P}×{t.K} "
+    print(f"[train] {device} | {len(classes)} klasser | profil={cfg.profile} | input={cfg.model.input_size} | P×K={t.P}×{t.K} "
           f"accum={t.accum} | workers={nw} | iterationer {start}→{t.iterations} | run {run}", flush=True)
     model.train()
     head.train()
@@ -201,7 +252,7 @@ def main() -> None:
             res = evaluator.evaluate_finetuned(model, head, sets=("synthetic", "real"), tta=cfg.retrieval.tta_flip)
             model.train()
             head.train()
-            score = res["synthetic"]["first_person"]["top3"]
+            score = res["synthetic"]["all"]["top3"]
             res["iteration"] = done
             val_f.write(json.dumps(res) + "\n")
             val_f.flush()
@@ -211,21 +262,24 @@ def main() -> None:
                         for k, v in mtr.items():
                             if k != "n" and isinstance(v, float):
                                 tb.add_scalar(f"val_{s}/{g}/{k}", v, done)
-            print(f"[val] it {done} syntetisk fp top3 {score:.3f} | alle top3 {res['synthetic']['all']['top3']:.3f} "
-                  f"| real top3 {res['real']['all'].get('top3', float('nan')):.2f}", flush=True)
+            sa = res["synthetic"]
+            print(f"[val] it {done} syntetisk top3 {score:.3f} (skin {sa['all']['item_acc']:.3f}, "
+                  f"top3|skin {sa['all']['top3_given_item']:.3f}) | " +
+                  " ".join(f"{m} {sa[m]['top3']:.3f}" for m in ("first_person", "inspect", "part_crop") if m in sa) +
+                  f" | real top3 {res['real']['all'].get('top3', float('nan')):.2f}", flush=True)
             if score > best:
                 best = score
                 save(run / "best.pt", done)
                 if not args.no_first_person and not args.stop_at:  # ablationer overskriver ikke den rigtige model
                     shutil.copyfile(run / "best.pt", ckpt_dir / "best.pt")
-                print(f"[val] ny best.pt (fp top3 {best:.3f})", flush=True)
+                print(f"[val] ny best.pt (top3 {best:.3f})", flush=True)
         if args.stop_at and done >= args.stop_at:
             break
     save(run / "last.pt", done)
     log_f.close()
     val_f.close()
     tb.close()
-    print(f"[train] færdig. best fp top3 {best:.3f}. Run: {run}")
+    print(f"[train] færdig. best top3 {best:.3f}. Run: {run}")
 
 
 if __name__ == "__main__":

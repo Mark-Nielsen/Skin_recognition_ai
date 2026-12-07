@@ -1,4 +1,4 @@
-"""Fase 5 – ablationer, detektor-hit-rate og fejlanalyse → artifacts/eval/summary.md.
+"""Fase 5 – ablationer, detektor-hit-rate og fejlanalyse → artifacts/eval/summary.md (alle skins).
 
     chseed-eval --ablations [--ckpt artifacts/ckpt/best.pt] [--n-screens 150] [--rerank-n 30]
 
@@ -9,6 +9,7 @@ Ablationer:
   med/uden re-ranking, LightGlue vs LoFTR (delsæt af syntetisk val i høj opløsning + real)
   med/uden first_person i træning  (runs sammenlignet ved samme iteration)
 Fejlanalyse: real-test-fejl (rang > 3) gemmes som query-crop + top-3 + korrekt seed.
+Re-ranking sker inden for det rigtige skin (som ved inferens, når skinnet er genkendt).
 """
 from __future__ import annotations
 
@@ -21,8 +22,8 @@ import numpy as np
 
 from chseed.config import Config
 from chseed.data.dataset import MODES, SyntheticGenerator
-from chseed.eval.metrics import ranks, summarize
-from chseed.eval.synthetic_val import VAL_RNG, build_synthetic_val, read_index
+from chseed.eval.metrics import summarize
+from chseed.eval.synthetic_val import VAL_RNG, load_images
 from chseed.io import letterbox, load_rgb
 from chseed.retrieval.predict import combine
 
@@ -40,18 +41,19 @@ def iou(a, b) -> float:
 def fmt(m: dict | None) -> str:
     if not m or not m.get("n"):
         return "–"
-    return f"{m['top1']:.3f} / **{m['top3']:.3f}** / {m['top10']:.3f} / {m['mrr']:.3f}"
+    skin = f"skin {m['item_acc']:.3f} · " if "item_acc" in m else ""
+    return f"{skin}{m['top1']:.3f} / **{m['top3']:.3f}** / {m['top10']:.3f} / {m['mrr']:.3f}"
 
 
 def run_ablations(cfg: Config, ckpt: Path, n_screens: int = 150, rerank_n: int = 30) -> Path:
     from chseed.eval.evaluate import Evaluator
     from chseed.model.embedder import pick_device
     from chseed.model.train import load_model
-    from chseed.retrieval.detect import RifleDetector, query_crop
+    from chseed.retrieval.detect import WeaponDetector, query_crop
 
     device = pick_device()
-    model, head, mcfg, seeds = load_model(ckpt, device)
-    idx = {s: i for i, s in enumerate(seeds)}
+    model, head, mcfg, classes = load_model(ckpt, device)
+    idx = {c: i for i, c in enumerate(classes)}
     out = cfg.artifacts / "eval"
     out.mkdir(parents=True, exist_ok=True)
     score_fn = lambda x: head.cosine(model(x)) * head.s  # noqa: E731
@@ -60,29 +62,29 @@ def run_ablations(cfg: Config, ckpt: Path, n_screens: int = 150, rerank_n: int =
     t_all = time.perf_counter()
 
     # ---------------------------------------------------- zero-shot vs fine-tuned, TTA
-    ev = Evaluator(mcfg, device, use_detector=True)
+    ev = Evaluator(mcfg, device, use_detector=True, classes=classes)
     ft = ev.evaluate_finetuned(model, head, tta=True)
     ft_notta = ev.evaluate_finetuned(model, head, tta=False)
     (out / "finetuned.json").write_text(json.dumps(ft, indent=2), encoding="utf-8")
     base_p = out / "baseline.json"
     base = json.loads(base_p.read_text(encoding="utf-8")) if base_p.exists() else None
     if base:
-        rows.append(("Model", "Zero-shot DINOv2 (frossen, galleri 8/seed)", fmt(base["synthetic"]["all"]), fmt(base["real"]["all"])))
+        rows.append(("Model", "Zero-shot DINOv2 (frossen, galleri 2/klasse)", fmt(base["synthetic"]["all"]), fmt(base["real"]["all"])))
     rows.append(("Model", "Fine-tuned (sub-center ArcFace)", fmt(ft["synthetic"]["all"]), fmt(ft["real"]["all"])))
     rows.append(("Flip-TTA", "med", fmt(ft["synthetic"]["all"]), fmt(ft["real"]["all"])))
     rows.append(("Flip-TTA", "uden", fmt(ft_notta["synthetic"]["all"]), fmt(ft_notta["real"]["all"])))
 
     # ------------------------------------------------------------------- auto-crop
-    ev_nodet = Evaluator(mcfg, device, use_detector=False)
+    ev_nodet = Evaluator(mcfg, device, use_detector=False, classes=classes)
     ft_nodet = ev_nodet.evaluate_finetuned(model, head, sets=("real",), tta=True)
-    det = RifleDetector(cfg.detector, str(device))
+    det = WeaponDetector(cfg.detector, str(device))
     gen = SyntheticGenerator(mcfg, hard=True)
     rng_s = np.random.default_rng(SCREEN_RNG)
     hits, ious, crop_imgs, full_imgs, ys = 0, [], [], [], []
     t0 = time.perf_counter()
     for i in range(n_screens):
-        seed = int(rng_s.choice(seeds))
-        screen, meta = gen.first_person(seed, np.random.default_rng([SCREEN_RNG, i]), full_screen=True)
+        item, seed = classes[int(rng_s.integers(len(classes)))]
+        screen, meta = gen.first_person(item, seed, np.random.default_rng([SCREEN_RNG, i]), full_screen=True)
         box, _ = det.detect(screen)
         j = iou(box, meta["gt_box"]) if box else 0.0
         ious.append(j)
@@ -90,11 +92,15 @@ def run_ablations(cfg: Config, ckpt: Path, n_screens: int = 150, rerank_n: int =
         crop, _ = query_crop(screen, det)
         crop_imgs.append(letterbox(crop, mcfg.model.input_size))
         full_imgs.append(letterbox(screen, mcfg.model.input_size))
-        ys.append(idx[seed])
+        ys.append(idx[(item, seed)])
     det_time = (time.perf_counter() - t0) / n_screens
     ys = np.array(ys)
-    r_crop = ranks(ev._scores(score_fn, np.stack(crop_imgs), True), ys)
-    r_full = ranks(ev._scores(score_fn, np.stack(full_imgs), True), ys)
+
+    def stream_ranks(imgs):
+        return ev.score_stream(score_fn, (imgs[i:i + 64] for i in range(0, len(imgs), 64)), ys, True)["rank"]
+
+    r_crop = stream_ranks(np.stack(crop_imgs))
+    r_full = stream_ranks(np.stack(full_imgs))
     rows.append(("Auto-crop (detektor)", f"med ({n_screens} syntetiske FP-skærme / real)", fmt(summarize(r_crop)),
                  fmt(ft["real"]["all"])))
     rows.append(("Auto-crop (detektor)", "uden (hele skærmen)", fmt(summarize(r_full)), fmt(ft_nodet["real"]["all"])))
@@ -106,32 +112,36 @@ def run_ablations(cfg: Config, ckpt: Path, n_screens: int = 150, rerank_n: int =
 
     # ------------------------------------------------------------------ re-ranking
     from chseed.retrieval.rerank import Reranker
-    syn_rows = read_index(build_synthetic_val(mcfg))
-    imgs, y, modes = ev.synthetic()
-    k = min(cfg.retrieval.k, len(seeds))
+    paths, y, modes, _ = ev.synthetic()
+    k = cfg.retrieval.k
+    item_of = ev.item_of.cpu().numpy()
+    ii = {it: j for j, it in enumerate(ev.item_ids)}
     rng = np.random.default_rng(1)
     sub = sorted(int(i) for m in MODES for i in rng.choice([j for j, mm in enumerate(modes) if mm == m],
                                                              rerank_n, replace=False))
-    lg_all = ev._scores(score_fn, imgs[sub], True)
-    cand = np.argsort(-lg_all, 1)[:, :k]
-    lk = np.take_along_axis(lg_all, cand, 1)
+
+    def in_item_candidates(imgs, labels):
+        """Top-K logits inden for det rigtige skin + den rigtiges position."""
+        lg = ev._batch_scores(score_fn, imgs, True).cpu().numpy()
+        cand = np.stack([np.nonzero(item_of == item_of[t])[0][np.argsort(-lg[j, item_of == item_of[t]])[:k]]
+                         for j, t in enumerate(labels)])
+        lk = np.take_along_axis(lg, cand, 1)
+        pos = np.array([int(np.nonzero(c == t)[0][0]) if t in c else -1 for c, t in zip(cand, labels)])
+        return cand, lk, pos
+
     ysub = y[sub]
-    pos = np.array([int(np.nonzero(c == t)[0][0]) if t in c else -1 for c, t in zip(cand, ysub)])
+    cand, lk, pos = in_item_candidates(load_images([paths[i] for i in sub]), ysub)
     gen_raw = SyntheticGenerator(mcfg, hard=True)
     gen_raw.raw = True
     queries = []
     for i in sub:
-        f = syn_rows[i]["file"]
         mi = MODES.index(modes[i])
-        rep = int(f.rsplit("_", 1)[1].split(".")[0])
-        s = seeds[y[i]]
-        queries.append(gen_raw.sample(s, np.random.default_rng([VAL_RNG, s, mi + 1, rep]), MODES[mi])[0])
+        rep = int(paths[i].stem.rsplit("_", 1)[1])
+        item, s = classes[y[i]]
+        queries.append(gen_raw.sample(item, s, np.random.default_rng([VAL_RNG, ii[item], s, mi + 1, rep]), MODES[mi])[0])
     # real: kandidater + crops
     rimgs, ry, rmeta = ev.real()
-    rlg = ev._scores(score_fn, rimgs, True)
-    rcand = np.argsort(-rlg, 1)[:, :k]
-    rlk = np.take_along_axis(rlg, rcand, 1)
-    rpos = np.array([int(np.nonzero(c == t)[0][0]) if t in c else -1 for c, t in zip(rcand, ry)])
+    rcand, rlk, rpos = in_item_candidates(rimgs, ry)
     rt = cfg.resolve(cfg.data.real_test_dir)
     rcrops = []
     for m in rmeta:
@@ -146,9 +156,11 @@ def run_ablations(cfg: Config, ckpt: Path, n_screens: int = 150, rerank_n: int =
     for matcher in ("lightglue", "loftr"):
         rr = Reranker(cfg, cfg.artifacts / "index", device, matcher=matcher)
         t0 = time.perf_counter()
-        inl = np.stack([rr.inliers(q, [seeds[c] for c in cand[j]])[0] for j, q in enumerate(queries)])
+        inl = np.stack([rr.inliers(q, classes[cand[j][0]][0], [classes[c][1] for c in cand[j]])[0]
+                        for j, q in enumerate(queries)])
         sec = (time.perf_counter() - t0) / len(queries)
-        rinl = np.stack([rr.inliers(q, [seeds[c] for c in rcand[j]])[0] for j, q in enumerate(rcrops)])
+        rinl = np.stack([rr.inliers(q, classes[rcand[j][0]][0], [classes[c][1] for c in rcand[j]])[0]
+                         for j, q in enumerate(rcrops)])
         best_b = max(BETA_GRID, key=lambda b: ((pos_ranks(combine(lk, inl, b), pos) < 3).mean(), -b))
         rs = pos_ranks(combine(lk, inl, best_b), pos)
         rr_real = pos_ranks(combine(rlk, rinl, best_b), rpos)
@@ -169,7 +181,7 @@ def run_ablations(cfg: Config, ckpt: Path, n_screens: int = 150, rerank_n: int =
 
     # ------------------------------------------------------ first_person i træning
     runs = sorted((cfg.artifacts / "runs").glob("*"))
-    main_run = next((r for r in reversed(runs) if r.name.endswith("_low20k")), None)
+    main_run = next((r for r in reversed(runs) if r.name.endswith("_multi")), None)
     nofp_run = next((r for r in reversed(runs) if r.name.endswith("_noFP")), None)
     if main_run and nofp_run and (nofp_run / "val_log.jsonl").exists():
         vn = [json.loads(line) for line in open(nofp_run / "val_log.jsonl", encoding="utf-8")]
@@ -190,22 +202,27 @@ def run_ablations(cfg: Config, ckpt: Path, n_screens: int = 150, rerank_n: int =
         if d["rank"] <= 3:
             continue
         n_fail += 1
-        save_failure(cfg, fail_dir / f"{Path(d['filename']).stem}.png", crop, d["seed"], d["top3"])
+        save_failure(cfg, fail_dir / f"{Path(d['filename']).stem}.png", crop, (d["item"], d["seed"]),
+                     [tuple(c) for c in d["top3"]])
 
     # ------------------------------------------------------------------ rapport
     L = ["# Fase 5 – evaluering og ablationer", "",
          f"Checkpoint: `{ckpt}` · input {mcfg.model.input_size} px · profil `{mcfg.profile}`.", "",
-         "Metrikker: top-1 / **top-3** / top-10 / MRR. Syntetisk = det faste val-sæt (3 pr. seed pr. tilstand, "
-         "hårde parametre) medmindre andet er angivet. Real = `data/real_test` (kun rapportering).", "",
+         "Metrikker: skin-nøjagtighed · top-1 / **top-3** / top-10 / MRR over alle (skin, seed)-klasser. "
+         "Syntetisk = det faste val-sæt (hver 4. seed × 3 tilstande × 22 skins, hårde parametre) medmindre "
+         "andet er angivet. Real = `data/real_test` (kun rapportering).", "",
          "| Ablation | Variant | Syntetisk | Real |", "|---|---|---|---|"]
     L += [f"| {a} | {b} | {c} | {d} |" for a, b, c, d in rows]
     L += ["", "## Fine-tuned pr. tilstand (syntetisk val, med TTA)", "",
           "| Tilstand | top-1 / top-3 / top-10 / MRR |", "|---|---|"]
     L += [f"| {g} | {fmt(m)} |" for g, m in ft["synthetic"].items()]
-    L += ["", "## Real test", "", "| Fil | Seed | Rang | Top-3 | Crop |", "|---|---|---|---|---|"]
-    L += [f"| {d['filename']} | {d['seed']} | {d['rank']} | {d['top3']} | {d['crop_source']} |" for d in ft["real_detail"]]
-    L += ["", "Opdelt på `has_sticker`: " + ", ".join(f"{k}: {fmt(v)}" for k, v in ft["real"].items() if k.startswith("sticker")),
-          "", "## Detektor (Grounding DINO tiny, \"a rifle.\")", "",
+    L += ["", "## Fine-tuned pr. skin (syntetisk val, med TTA)", "",
+          "| Skin | skin-nøjagtighed · top-1 / top-3 / top-10 / MRR | top-3 givet skin |", "|---|---|---|"]
+    L += [f"| {g} | {fmt(m)} | {m['top3_given_item']:.3f} |" for g, m in ft["synthetic_by_item"].items()]
+    L += ["", "## Real test", "", "| Fil | Skin | Seed | Rang | Top-3 | Crop |", "|---|---|---|---|---|---|"]
+    L += [f"| {d['filename']} | {d['item']} | {d['seed']} | {d['rank']} | {d['top3']} | {d['crop_source']} |"
+          for d in ft["real_detail"]]
+    L += ["", f"## Detektor (Grounding DINO tiny, \"{cfg.detector.prompt}\")", "",
           f"- Syntetiske first-person-skærme: hit-rate (IoU ≥ 0,5) **{det_report['hit_rate_iou50']:.1%}**, "
           f"gns. IoU {det_report['mean_iou']:.2f} ({n_screens} skærme).",
           f"- Real test: detektion i {det_report['real_hits']} billeder.",
@@ -224,10 +241,11 @@ def run_ablations(cfg: Config, ckpt: Path, n_screens: int = 150, rerank_n: int =
     return p
 
 
-def save_failure(cfg: Config, path: Path, crop: np.ndarray, true_seed: int, top3: list[int]) -> None:
-    """Query-crop | top-3 Back-referencer | korrekt seed – side om side."""
-    from chseed.data.refs import RefBank
-    bank = RefBank(cfg.artifacts / "refs")
+def save_failure(cfg: Config, path: Path, crop: np.ndarray, true_cls: tuple[str, int],
+                 top3: list[tuple[str, int]]) -> None:
+    """Query-crop | top-3 Back-referencer | korrekt klasse – side om side."""
+    from chseed.data.refs import RefBank, refs_dir
+    banks: dict[str, RefBank] = {}
     H = 220
 
     def tile(rgb, label):
@@ -236,10 +254,12 @@ def save_failure(cfg: Config, path: Path, crop: np.ndarray, true_seed: int, top3
         cv2.putText(im, label, (6, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2, cv2.LINE_AA)
         return im
 
-    def ref(seed):
-        a = bank.rgba("back", seed).astype(np.float32)
+    def ref(cls):
+        item, seed = cls
+        b = banks.setdefault(item, RefBank(refs_dir(cfg.artifacts, item)))
+        a = b.rgba("back", seed).astype(np.float32)
         return (a[..., :3] * a[..., 3:] / 255 + 255 * (1 - a[..., 3:] / 255)).astype(np.uint8)
 
-    tiles = [tile(crop, "query")] + [tile(ref(s), f"#{i + 1} seed {s}") for i, s in enumerate(top3)]
-    tiles.append(tile(ref(true_seed), f"korrekt {true_seed}"))
+    tiles = [tile(crop, "query")] + [tile(ref(c), f"#{i + 1} {c[0]} {c[1]}") for i, c in enumerate(top3)]
+    tiles.append(tile(ref(true_cls), f"korrekt {true_cls[0]} {true_cls[1]}"))
     cv2.imwrite(str(path), cv2.cvtColor(np.hstack(tiles), cv2.COLOR_RGB2BGR))

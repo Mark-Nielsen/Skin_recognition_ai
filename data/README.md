@@ -17,10 +17,11 @@ data/
 2. Tilføj en linje til `data/real_test/labels.csv`:
 
    ```
-   filename,seed,mode,has_sticker,notes
-   mit_billede.png,123,inspect,0,F-inspect, Back-siden
+   filename,item,seed,mode,has_sticker,notes
+   mit_billede.png,karambit,123,inspect,0,F-inspect, Back-siden
    ```
 
+   `item` er skin-id'et fra `configs/items.yaml` (fx `ak-47`, `karambit`, `hydra-gloves`).
    `mode` er `first_person`, `inspect` eller `other`. `has_sticker` er `0` eller `1`.
 
 Målet er 50–200 billeder med en blanding af first-person og inspect, med og uden stickers.

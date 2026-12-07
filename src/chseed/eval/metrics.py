@@ -23,3 +23,20 @@ def grouped(r: np.ndarray, groups: list[str]) -> dict:
     for name in sorted(set(groups)):
         out[name] = summarize(r[g == name])
     return out
+
+
+def summarize_multi(r: np.ndarray, item_ok: np.ndarray, r_item: np.ndarray) -> dict:
+    """Som summarize + skin-nøjagtighed og top-3 inden for det rigtige skin."""
+    out = summarize(r)
+    if len(r):
+        out.update(item_acc=float(item_ok.mean()), top3_given_item=float((r_item < 3).mean()))
+    return out
+
+
+def grouped_multi(r: np.ndarray, item_ok: np.ndarray, r_item: np.ndarray, groups: list[str]) -> dict:
+    out = {"all": summarize_multi(r, item_ok, r_item)}
+    g = np.array(groups)
+    for name in sorted(set(groups)):
+        m = g == name
+        out[name] = summarize_multi(r[m], item_ok[m], r_item[m])
+    return out
