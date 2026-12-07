@@ -1,26 +1,27 @@
 <!doctype html>
-<html lang="da">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Case Hardened Seed-finder</title>
+  <title>Case Hardened Pattern Finder</title>
+  <meta name="description" content="Find the pattern seed of any CS2 Case Hardened skin from a screenshot.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232f6fdb'/%3E%3Cpath d='M3 10h10M5 7h6' stroke='%23e2b54c' stroke-width='2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.css">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <header class="top">
-    <h1>AK-47 | Case Hardened <span>seed-finder</span></h1>
-    <p class="lead">Upload et screenshot fra CS2, så får du de 3 mest sandsynlige pattern seeds med referencebilleder til sammenligning.</p>
+    <h1>Case Hardened <span>Pattern Finder</span></h1>
+    <p class="lead">Upload a CS2 screenshot of any Case Hardened skin. The tool recognises the weapon, knife or gloves and shows the 3 most likely pattern seeds, with reference images so you can compare.</p>
   </header>
 
   <main>
-    <section id="drop" class="drop" tabindex="0" aria-label="Upload billede">
+    <section id="drop" class="drop" tabindex="0" aria-label="Upload image">
       <input id="file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
       <div class="drop-inner">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0-12 4 4m-4-4-4 4M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <p><strong>Træk et billede hertil</strong> eller <button type="button" id="pick" class="link">vælg en fil</button></p>
-        <p class="hint">JPG eller PNG, maks 15 MB. Alle opløsninger og formater (16:9, 1:1, beskåret …) er OK.</p>
+        <p><strong>Drop an image here</strong>, <button type="button" id="pick" class="link">choose a file</button> or paste with Ctrl+V</p>
+        <p class="hint">JPG or PNG, up to 15 MB. Any resolution or aspect ratio (16:9, 1:1, cropped …) works.</p>
       </div>
     </section>
 
@@ -29,19 +30,30 @@
     <section id="work" class="work" hidden>
       <div class="editor">
         <div class="editor-head">
-          <h2>Dit billede</h2>
-          <p class="hint">Rammen viser det område, der blev analyseret. Justér den tættere om våbnet, og tryk “Analysér igen”.</p>
+          <h2>Your image</h2>
+          <p class="hint">The frame shows the area that was analysed. Drag it closer around the skin and press “Analyse again”.</p>
         </div>
-        <div class="crop-wrap"><img id="preview" alt="Uploadet billede"></div>
+        <div class="crop-wrap"><img id="preview" alt="Uploaded image"></div>
         <div class="actions">
-          <button id="again" class="btn primary" type="button" disabled>Analysér igen</button>
-          <button id="reset" class="btn" type="button">Nyt billede</button>
+          <button id="again" class="btn primary" type="button" disabled>Analyse again</button>
+          <button id="reset" class="btn" type="button">New image</button>
         </div>
       </div>
 
       <div class="results">
-        <div id="loading" class="loading" hidden><span class="spinner"></span> Analyserer billedet …</div>
-        <div id="lowconf" class="banner warn" hidden>Usikkert resultat – prøv et skarpere billede eller beskær tættere om våbnet.</div>
+        <div id="loading" class="loading" hidden><span class="spinner"></span> Analysing the image …</div>
+        <div id="skin" class="skin" hidden>
+          <div class="skin-main">
+            <span class="skin-label">Detected skin</span>
+            <strong id="skin-name"></strong>
+            <span id="skin-prob" class="skin-prob"></span>
+          </div>
+          <label class="skin-pick">
+            <span>Wrong skin?</span>
+            <select id="skin-select" aria-label="Choose the skin manually"></select>
+          </label>
+        </div>
+        <div id="lowconf" class="banner warn" hidden>Uncertain result – try a sharper image or crop tighter around the skin.</div>
         <div id="cards" class="cards"></div>
         <p id="meta" class="hint meta"></p>
       </div>
@@ -49,15 +61,15 @@
   </main>
 
   <dialog id="modal" class="modal">
-    <form method="dialog"><button class="close" aria-label="Luk">×</button></form>
+    <form method="dialog"><button class="close" aria-label="Close">×</button></form>
     <h2 id="modal-title"></h2>
     <div class="modal-grid">
-      <figure><figcaption>Dit billede (analyseret område)</figcaption><canvas id="modal-query"></canvas></figure>
+      <figure><figcaption>Your image (analysed area)</figcaption><canvas id="modal-query"></canvas></figure>
       <div id="modal-refs" class="modal-refs"></div>
     </div>
   </dialog>
 
-  <footer class="foot">Referencerne er renders; in-game-belysning, stickers og slid får farverne til at se anderledes ud. Sammenlign placeringen af blå og guld.</footer>
+  <footer class="foot">The references are renders; in-game lighting, stickers and wear make the colours look different. Compare where the blue and gold areas are. Confidence is relative between the top candidates.</footer>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.js"></script>
   <script src="/static/app.js"></script>

@@ -75,6 +75,16 @@ h2 { font-size: 1.1rem; margin: 0 0 4px; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .btn:disabled { opacity: .5; cursor: default; }
 
+.skin { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+.skin-main { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.skin-label { font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+#skin-name { font-size: 1.05rem; }
+.skin-prob { font-weight: 600; color: var(--gold); font-variant-numeric: tabular-nums; }
+.skin-pick { display: flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--muted); }
+.skin-pick select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 5px 8px; max-width: 220px; }
+
 .loading { display: flex; align-items: center; gap: 10px; color: var(--muted); padding: 8px 0; }
 .spinner { width: 18px; height: 18px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -89,6 +99,7 @@ h2 { font-size: 1.1rem; margin: 0 0 4px; }
 .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-bottom: 10px; }
 .bar > i { display: block; height: 100%; background: var(--gold); }
 .refs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.refs.n1, .refs.n2 { grid-template-columns: 1fr; }
 .ref { position: relative; background: var(--ref-bg); border-radius: 6px; border: 2px solid transparent; overflow: hidden; }
 .ref.top { grid-column: 1 / -1; }
 .ref.matched { border-color: var(--gold); }

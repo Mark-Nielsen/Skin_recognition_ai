@@ -84,8 +84,8 @@ def test_animated_png_first_frame():
     assert tuple(rgb[0, 0]) == (10, 200, 10)
 
 
-def test_messages_are_danish():
+def test_messages_are_english():
     with pytest.raises(UploadError) as e:
         check_extension("a.gif")
-    assert "tilladt" in e.value.message
+    assert "not allowed" in e.value.message
     assert isinstance(np.zeros(1), np.ndarray)

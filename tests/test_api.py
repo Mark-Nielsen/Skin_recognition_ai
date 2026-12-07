@@ -1,4 +1,4 @@
-"""API-tests med en dummy-model (5 seeds) – ingen GPU eller checkpoint nødvendig."""
+"""API-tests med en dummy-model (2 skins × 5 seeds) – ingen GPU eller checkpoint nødvendig."""
 import io
 import json
 
@@ -13,24 +13,32 @@ from chseed.retrieval.predict import combine, softmax
 SEEDS = [3, 17, 555, 661, 999]
 
 
+ITEMS = [{"id": "ak-47", "name": "AK-47 | Case Hardened", "kind": "rifle", "views": ["front", "back", "top"]},
+         {"id": "karambit", "name": "★ Karambit | Case Hardened", "kind": "knife", "views": ["front", "back"]}]
+
+
 class DummyPredictor:
     ckpt_hash = "dummy0123456789"
     device = "cpu"
+    items = ITEMS
 
     def __init__(self):
         self.calls = []
 
-    def predict(self, rgb, crop=None):
-        self.calls.append((rgb.shape, crop))
+    def predict(self, rgb, crop=None, item=None):
+        self.calls.append((rgb.shape, crop, item))
+        it = next(i for i in ITEMS if i["id"] == (item or "karambit"))
         logits = np.array([1.0, 2.0, 5.0, 4.0, 0.5])
         p = softmax(combine(logits, None, 0.0))
         order = np.argsort(-p)
         h, w = rgb.shape[:2]
         box = crop or (0, 0, w, h)
+        info = {"id": it["id"], "name": it["name"], "probability": 0.9}
         return {
+            "item": info, "item_forced": item is not None, "item_candidates": [info],
             "results": [{"rank": r + 1, "seed": SEEDS[j], "probability": float(p[j]), "matched_view": None,
                          "score": 0.0, "inliers": None,
-                         "reference_urls": {v: f"/api/reference/{v}/{SEEDS[j]}" for v in ("front", "back", "top")}}
+                         "reference_urls": {v: f"/api/reference/{it['id']}/{v}/{SEEDS[j]}" for v in it["views"]}}
                         for r, j in enumerate(order[:3])],
             "crop_used": dict(zip("xywh", box)), "auto_crop": False, "low_confidence": False,
             "timing_ms": {"detect": 0, "classify": 1, "rerank": 0, "total": 1},
@@ -62,20 +70,27 @@ def test_health(client):
 
 def test_index_page(client):
     r = client.get("/")
-    assert r.status_code == 200 and "seed-finder" in r.text
+    assert r.status_code == 200 and "Pattern Finder" in r.text and 'lang="en"' in r.text
+
+
+def test_items(client):
+    r = client.get("/api/items")
+    assert r.status_code == 200 and [i["id"] for i in r.json()] == ["ak-47", "karambit"]
 
 
 def test_predict_schema(client):
     r = client.post("/api/predict", files={"file": ("shot.jpg", img_bytes(), "image/jpeg")})
     assert r.status_code == 200, r.text
     d = r.json()
-    assert set(d) == {"results", "crop_used", "auto_crop", "low_confidence", "timing_ms"}
+    assert set(d) == {"item", "item_forced", "item_candidates", "results", "crop_used", "auto_crop",
+                      "low_confidence", "timing_ms"}
+    assert set(d["item"]) == {"id", "name", "probability"} and d["item_forced"] is False
     assert [x["rank"] for x in d["results"]] == [1, 2, 3]
     probs = [x["probability"] for x in d["results"]]
     assert probs == sorted(probs, reverse=True)
     for x in d["results"]:
         assert set(x) == {"rank", "seed", "probability", "matched_view", "score", "inliers", "reference_urls"}
-        assert set(x["reference_urls"]) == {"front", "back", "top"}
+        assert set(x["reference_urls"]) == {"front", "back"}  # kniv: ingen Top-reference
     assert set(d["crop_used"]) == {"x", "y", "w", "h"}
     assert set(d["timing_ms"]) == {"detect", "classify", "rerank", "total"}
 
@@ -85,6 +100,20 @@ def test_predict_with_crop_overrides(client):
                     data={"crop": json.dumps({"x": 10, "y": 20, "w": 100, "h": 50})})
     assert r.status_code == 200
     assert client.dummy.calls[-1][1] == (10, 20, 100, 50)
+
+
+def test_predict_forced_item(client):
+    r = client.post("/api/predict", files={"file": ("shot.jpg", img_bytes(), "image/jpeg")}, data={"item": "ak-47"})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["item"]["id"] == "ak-47" and d["item_forced"] is True
+    assert set(d["results"][0]["reference_urls"]) == {"front", "back", "top"}
+    assert client.dummy.calls[-1][2] == "ak-47"
+
+
+def test_predict_unknown_item(client):
+    r = client.post("/api/predict", files={"file": ("shot.jpg", img_bytes(), "image/jpeg")}, data={"item": "m9"})
+    assert r.status_code == 400 and "skin" in r.json()["error"]
 
 
 @pytest.mark.parametrize("name,data,status", [
@@ -128,7 +157,8 @@ def test_bad_crop(client):
 
 
 def test_reference_unknown_view(client):
-    assert client.get("/api/reference/side/1").status_code == 404
+    assert client.get("/api/reference/ak-47/side/1").status_code == 404
+    assert client.get("/api/reference/m9/front/1").status_code == 404
 
 
 def test_rate_limit():

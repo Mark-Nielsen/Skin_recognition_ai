@@ -2,11 +2,14 @@
 
     chseed-serve --config configs/default.yaml [--host 0.0.0.0] [--port 8000]
 
-GET  /                             → static/index.html
-GET  /api/health                   → {"status", "model" (ckpt-hash), "device"}
-POST /api/predict                  → multipart: file (påkrævet .jpg/.jpeg/.png), crop (valgfri JSON {x,y,w,h})
-GET  /api/reference/{view}/{seed}  → PNG fra artifacts/refs/ (transparent baggrund)
+GET  /                                    → static/index.html (engelsk UI)
+GET  /api/health                          → {"status", "model" (ckpt-hash), "device"}
+GET  /api/items                           → [{"id", "name", "kind", "views"}] – alle skins, programmet kender
+POST /api/predict                         → multipart: file (påkrævet .jpg/.jpeg/.png), crop (valgfri JSON
+                                            {x,y,w,h}), item (valgfrit skin-id: spring skin-genkendelsen over)
+GET  /api/reference/{item}/{view}/{seed}  → WebP fra artifacts/refs/<item>/ (transparent baggrund)
 Model og index loades én gang ved startup; inferens kører i threadpool med én lock (i Predictor).
+Fejlbeskeder er på engelsk og vises direkte i UI'et.
 """
 from __future__ import annotations
 
@@ -50,7 +53,7 @@ class BodyLimit:
         headers = dict(scope.get("headers") or [])
         cl = headers.get(b"content-length")
         mb = (self.max_bytes - MULTIPART_OVERHEAD) / 2**20
-        msg = f"Filen er for stor. Den maksimale størrelse er {mb:g} MB."
+        msg = f"The file is too large. The maximum size is {mb:g} MB."
         if cl is not None and cl.isdigit() and int(cl) > self.max_bytes:
             return await err(413, msg)(scope, receive, send)
         total, started = 0, False
@@ -102,14 +105,15 @@ def parse_crop(crop: str | None) -> tuple[int, int, int, int] | None:
         d = json.loads(crop)
         box = tuple(int(round(float(d[k]))) for k in ("x", "y", "w", "h"))
     except Exception:
-        raise UploadError(400, 'Ugyldig beskæring. Forventet JSON som {"x":0,"y":0,"w":100,"h":100}.')
+        raise UploadError(400, 'Invalid crop. Expected JSON like {"x":0,"y":0,"w":100,"h":100}.')
     if box[2] < 2 or box[3] < 2:
-        raise UploadError(400, "Beskæringen er for lille.")
+        raise UploadError(400, "The crop is too small.")
     return box
 
 
 def create_app(cfg: Config, predictor_factory=None) -> FastAPI:
-    """predictor_factory: callable → objekt med .predict(rgb, crop), .ckpt_hash, .device (dummy i tests)."""
+    """predictor_factory: callable → objekt med .predict(rgb, crop, item), .items, .ckpt_hash, .device
+    (dummy i tests)."""
     web = cfg.web
     state: dict = {}
 
@@ -126,7 +130,7 @@ def create_app(cfg: Config, predictor_factory=None) -> FastAPI:
         yield
         state.clear()
 
-    app = FastAPI(title="CS2 AK-47 | Case Hardened – seed-genkendelse", lifespan=lifespan)
+    app = FastAPI(title="CS2 Case Hardened Pattern Finder", lifespan=lifespan)
     if web.cors_origins:
         from fastapi.middleware.cors import CORSMiddleware
         app.add_middleware(CORSMiddleware, allow_origins=web.cors_origins, allow_methods=["GET", "POST"])
@@ -147,13 +151,21 @@ def create_app(cfg: Config, predictor_factory=None) -> FastAPI:
         p = state["predictor"]
         return {"status": "ok", "model": p.ckpt_hash, "device": "cuda" if str(p.device).startswith("cuda") else "cpu"}
 
+    @app.get("/api/items")
+    async def items():
+        return state["predictor"].items
+
     @app.post("/api/predict")
-    async def predict(request: Request, file: UploadFile | None = File(None), crop: str | None = Form(None)):
+    async def predict(request: Request, file: UploadFile | None = File(None), crop: str | None = Form(None),
+                      item: str | None = Form(None)):
         if file is None:
-            raise UploadError(400, "Der blev ikke sendt nogen fil. Vælg et billede og prøv igen.")
+            raise UploadError(400, "No file was sent. Choose an image and try again.")
         ip = request.client.host if request.client else "?"
         if not limiter.allow(ip):
-            return err(429, "For mange forespørgsler. Vent et øjeblik og prøv igen.")
+            return err(429, "Too many requests. Please wait a moment and try again.")
+        item = item or None
+        if item is not None and item not in {i["id"] for i in state["predictor"].items}:
+            raise UploadError(400, "Unknown skin. Choose one from the list.")
         check_extension(file.filename)
         data = await file.read()
         check_size(len(data), web)
@@ -162,22 +174,24 @@ def create_app(cfg: Config, predictor_factory=None) -> FastAPI:
         if box is not None:
             x, y, w, h = box
             if x >= rgb.shape[1] or y >= rgb.shape[0] or x + w <= 0 or y + h <= 0:
-                raise UploadError(400, "Beskæringen ligger uden for billedet.")
+                raise UploadError(400, "The crop lies outside the image.")
         if web.save_uploads:
             up = cfg.artifacts / "uploads"
             up.mkdir(parents=True, exist_ok=True)
             ext = Path(file.filename or "").suffix.lower()
             (up / f"{uuid.uuid4().hex}{ext}").write_bytes(data)
-        return await run_in_threadpool(state["predictor"].predict, rgb, box)
+        return await run_in_threadpool(state["predictor"].predict, rgb, box, item)
 
-    @app.get("/api/reference/{view}/{seed}")
-    async def reference(view: str, seed: int):
+    @app.get("/api/reference/{item}/{view}/{seed}")
+    async def reference(item: str, view: str, seed: int):
+        if item not in {i["id"] for i in state["predictor"].items}:
+            return err(404, "Unknown skin.")
         if view not in VIEWS:
-            return err(404, "Ukendt view. Brug front, back eller top.")
-        p = refs / view / f"seed_{seed}.png"
+            return err(404, "Unknown view. Use front, back or top.")
+        p = refs / item / view / f"seed_{seed}.webp"
         if not p.is_file():
-            return err(404, "Referencebilledet findes ikke.")
-        return FileResponse(p, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+            return err(404, "The reference image does not exist.")
+        return FileResponse(p, media_type="image/webp", headers={"Cache-Control": "public, max-age=86400"})
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

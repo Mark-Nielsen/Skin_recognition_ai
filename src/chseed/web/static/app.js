@@ -1,5 +1,5 @@
 "use strict";
-// Seed-finder frontend: upload → /api/predict → resultatkort. Ingen frameworks.
+// Case Hardened Pattern Finder frontend: upload → /api/predict → skin + result cards. No frameworks.
 
 const MAX_MB = 15;
 const OK_EXT = [".jpg", ".jpeg", ".png"];
@@ -10,8 +10,9 @@ const $ = (id) => document.getElementById(id);
 const drop = $("drop"), fileInput = $("file"), errBox = $("error"), work = $("work");
 const preview = $("preview"), againBtn = $("again"), loading = $("loading"), lowconf = $("lowconf");
 const cards = $("cards"), meta = $("meta"), modal = $("modal");
+const skinBox = $("skin"), skinName = $("skin-name"), skinProb = $("skin-prob"), skinSelect = $("skin-select");
 
-let currentFile = null, cropper = null, lastResult = null, busy = false;
+let currentFile = null, cropper = null, lastResult = null, lastCrop = null, busy = false;
 
 function showError(msg) {
   errBox.textContent = msg;
@@ -22,10 +23,21 @@ function validateFile(f) {
   const name = (f.name || "").toLowerCase();
   const extOk = OK_EXT.some((e) => name.endsWith(e));
   const mimeOk = !f.type || OK_MIME.includes(f.type);
-  if (!extOk || !mimeOk) return "Filtypen er ikke tilladt. Upload et billede i formatet .jpg, .jpeg eller .png.";
-  if (f.size > MAX_MB * 1024 * 1024) return `Filen er for stor. Den maksimale størrelse er ${MAX_MB} MB.`;
-  if (f.size === 0) return "Filen er tom.";
+  if (!extOk || !mimeOk) return "File type not allowed. Please upload a .jpg, .jpeg or .png image.";
+  if (f.size > MAX_MB * 1024 * 1024) return `The file is too large. The maximum size is ${MAX_MB} MB.`;
+  if (f.size === 0) return "The file is empty.";
   return null;
+}
+
+// --- skin list (for manual override) ---------------------------------------
+async function loadItems() {
+  try {
+    const res = await fetch("/api/items");
+    if (!res.ok) return;
+    const items = await res.json();
+    const auto = new Option("Detect automatically", "");
+    skinSelect.append(auto, ...items.map((it) => new Option(it.name, it.id)));
+  } catch { /* the select simply stays empty */ }
 }
 
 function handleFile(f) {
@@ -34,6 +46,8 @@ function handleFile(f) {
   if (problem) { showError(problem); return; }
   showError("");
   currentFile = f;
+  lastCrop = null;
+  skinSelect.value = "";
   if (cropper) { cropper.destroy(); cropper = null; }
   if (preview.src) URL.revokeObjectURL(preview.src);
   preview.src = URL.createObjectURL(f);
@@ -41,6 +55,7 @@ function handleFile(f) {
   cards.innerHTML = "";
   meta.textContent = "";
   lowconf.hidden = true;
+  skinBox.hidden = true;
   preview.onload = () => {
     cropper = new Cropper(preview, {
       viewMode: 1, autoCrop: false, background: false, zoomable: false, movable: false,
@@ -54,26 +69,32 @@ async function analyse(crop) {
   if (!currentFile || busy) return;
   busy = true;
   againBtn.disabled = true;
+  skinSelect.disabled = true;
   loading.hidden = false;
   showError("");
+  lastCrop = crop;
   const fd = new FormData();
   fd.append("file", currentFile, currentFile.name);
   if (crop) fd.append("crop", JSON.stringify(crop));
+  if (skinSelect.value) fd.append("item", skinSelect.value);
   try {
     const res = await fetch("/api/predict", { method: "POST", body: fd });
     let data = null;
-    try { data = await res.json(); } catch { /* ikke-JSON svar */ }
-    if (!res.ok) throw new Error((data && data.error) || `Serverfejl (${res.status}). Prøv igen.`);
+    try { data = await res.json(); } catch { /* non-JSON response */ }
+    if (!res.ok) throw new Error((data && data.error) || `Server error (${res.status}). Please try again.`);
     lastResult = data;
     render(data);
   } catch (e) {
-    showError(e.message === "Failed to fetch" ? "Kunne ikke kontakte serveren." : e.message);
+    showError(e.message === "Failed to fetch" ? "Could not reach the server." : e.message);
   } finally {
     busy = false;
     loading.hidden = true;
     againBtn.disabled = !currentFile;
+    skinSelect.disabled = false;
   }
 }
+
+const pct = (p) => `${Math.round(p * 100)} %`;
 
 function render(data) {
   const c = data.crop_used;
@@ -81,12 +102,17 @@ function render(data) {
     cropper.crop();
     cropper.setData({ x: c.x, y: c.y, width: c.w, height: c.h });
   }
+  skinBox.hidden = false;
+  skinName.textContent = data.item.name;
+  skinProb.textContent = data.item_forced ? "chosen by you" : pct(data.item.probability);
+  const others = (data.item_candidates || []).filter((o) => o.id !== data.item.id && o.probability >= 0.05);
+  skinProb.title = others.length ? "Also possible: " + others.map((o) => `${o.name} (${pct(o.probability)})`).join(", ") : "";
   lowconf.hidden = !data.low_confidence;
   cards.innerHTML = "";
   data.results.forEach((r) => cards.appendChild(card(r)));
   const t = data.timing_ms || {};
-  meta.textContent = `${data.auto_crop ? "Våbnet blev fundet automatisk." : "Hele billedet / din beskæring blev brugt."} `
-    + `Tid: ${Math.round(t.total || 0)} ms. Sikkerheden er relativ mellem de bedste kandidater.`;
+  meta.textContent = `${data.auto_crop ? "The skin was located automatically." : "The whole image / your crop was used."} `
+    + `Time: ${Math.round(t.total || 0)} ms. Confidence is relative between the top candidates.`;
 }
 
 function refImg(view, url, matched) {
@@ -94,7 +120,7 @@ function refImg(view, url, matched) {
   d.className = `ref ${view}${matched ? " matched" : ""}`;
   const img = new Image();
   img.loading = "lazy";
-  img.alt = `${VIEW_NAMES[view]}-reference`;
+  img.alt = `${VIEW_NAMES[view]} reference`;
   img.src = url;
   const lab = document.createElement("span");
   lab.textContent = VIEW_NAMES[view] + (matched ? " · match" : "");
@@ -102,22 +128,27 @@ function refImg(view, url, matched) {
   return d;
 }
 
+function refGrid(r) {
+  const refs = document.createElement("div");
+  const views = Object.keys(r.reference_urls);
+  refs.className = `refs n${views.length}`;
+  views.forEach((v) => refs.appendChild(refImg(v, r.reference_urls[v], r.matched_view === v)));
+  return refs;
+}
+
 function card(r) {
   const el = document.createElement("article");
   el.className = "card";
   el.tabIndex = 0;
-  const pct = Math.round(r.probability * 100);
+  const p = Math.round(r.probability * 100);
   el.innerHTML = `
     <div class="card-head">
       <span class="rank">#${r.rank}</span>
       <span class="seed">Seed ${r.seed}</span>
-      <span class="prob">${pct} %</span>
+      <span class="prob">${p} %</span>
     </div>
-    <div class="bar" aria-hidden="true"><i style="width:${pct}%"></i></div>`;
-  const refs = document.createElement("div");
-  refs.className = "refs";
-  ["front", "back", "top"].forEach((v) => refs.appendChild(refImg(v, r.reference_urls[v], r.matched_view === v)));
-  el.appendChild(refs);
+    <div class="bar" aria-hidden="true"><i style="width:${p}%"></i></div>`;
+  el.appendChild(refGrid(r));
   const open = () => openModal(r);
   el.addEventListener("click", open);
   el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
@@ -125,7 +156,8 @@ function card(r) {
 }
 
 function openModal(r) {
-  $("modal-title").textContent = `Seed ${r.seed} · ${Math.round(r.probability * 100)} % relativ sikkerhed`;
+  const skin = lastResult ? lastResult.item.name : "";
+  $("modal-title").textContent = `${skin} · Seed ${r.seed} · ${pct(r.probability)} relative confidence`;
   const canvas = $("modal-query");
   const c = lastResult && lastResult.crop_used;
   const ctx = canvas.getContext("2d");
@@ -136,11 +168,17 @@ function openModal(r) {
   }
   const box = $("modal-refs");
   box.innerHTML = "";
-  ["front", "back", "top"].forEach((v) => box.appendChild(refImg(v, r.reference_urls[v], r.matched_view === v)));
+  Object.keys(r.reference_urls).forEach((v) => box.appendChild(refImg(v, r.reference_urls[v], r.matched_view === v)));
   modal.showModal();
 }
 
-// --- hændelser -------------------------------------------------------------
+function currentCrop() {
+  if (!cropper) return null;
+  const d = cropper.getData(true);
+  return d.width && d.height ? { x: d.x, y: d.y, w: d.width, h: d.height } : null;
+}
+
+// --- events ----------------------------------------------------------------
 $("pick").addEventListener("click", (e) => { e.stopPropagation(); fileInput.click(); });
 drop.addEventListener("click", () => fileInput.click());
 drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } });
@@ -152,16 +190,13 @@ document.addEventListener("paste", (e) => {
   const f = [...(e.clipboardData?.files || [])][0];
   if (f) handleFile(f);
 });
-againBtn.addEventListener("click", () => {
-  if (!cropper) return;
-  const d = cropper.getData(true);
-  if (!d.width || !d.height) { analyse(null); return; }
-  analyse({ x: d.x, y: d.y, w: d.width, h: d.height });
-});
+againBtn.addEventListener("click", () => analyse(currentCrop()));
+skinSelect.addEventListener("change", () => analyse(lastCrop));
 $("reset").addEventListener("click", () => {
   if (cropper) { cropper.destroy(); cropper = null; }
-  currentFile = null; lastResult = null;
+  currentFile = null; lastResult = null; lastCrop = null;
   work.hidden = true;
   showError("");
   fileInput.click();
 });
+loadItems();
