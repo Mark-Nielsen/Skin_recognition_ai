@@ -1,6 +1,7 @@
-"""Fase 4 – våben-detektion og query-crop.
+"""Fase 4 – detektion af våben/kniv/handske og query-crop.
 
-Grounding DINO tiny med prompten "a rifle.": højeste box med score > threshold,
+Grounding DINO tiny med prompten fra config (standard "a gun. a knife. a glove."): højeste box
+over alle fraser med score > threshold,
 udvidet 5 % og klippet til billedet. Ingen detektion → hele billedet (auto_crop=False).
 En crop-box fra brugeren overstyrer altid detektoren. Modellen loades lazy.
 """
@@ -14,7 +15,7 @@ from chseed.io import expand_box
 DETECT_EXPAND = 0.05
 
 
-class RifleDetector:
+class WeaponDetector:
     def __init__(self, cfg: DetectorCfg, device: str = "cpu"):
         self.cfg = cfg
         self.device = device
@@ -65,3 +66,6 @@ def query_crop(rgb: np.ndarray, detector: RifleDetector | None = None,
             return rgb[y0:y1, x0:x1], {"box": [x0, y0, x1 - x0, y1 - y0], "auto_crop": True,
                                       "source": "detector", "score": score}
     return rgb, {"box": [0, 0, W, H], "auto_crop": False, "source": "full"}
+
+
+RifleDetector = WeaponDetector  # bagudkompatibelt navn
