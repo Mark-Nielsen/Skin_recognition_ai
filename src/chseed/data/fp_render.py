@@ -49,17 +49,14 @@ class Face:
 
 
 class GunModel:
-    """Kasse-model bygget ud fra masker + parts.yaml-geometri."""
+    """Kasse-model bygget ud fra masker + geometri (Top ↔ Front/Back, se parts.yaml).
+
+    `GunModel(...)` bruger de håndlavede AK-47-dele (løb/handguard/receiver; kolben er bag
+    kameraet). `GunModel.auto(...)` deler blot forgrunden i lige lange segmenter – til skins
+    uden del-annotering (Five-SeveN, MAC-10).
+    """
 
     def __init__(self, views_parts: dict, geometry: dict, fg: dict[str, np.ndarray]):
-        g_top = geometry["top"]["front"]
-        if g_top["mirror_x"]:
-            raise ValueError("Forventede, at Top ikke skal spejles i forhold til Front (se parts.yaml)")
-        self.a_t, self.b_t = g_top["x_slope"], g_top["x_offset"]          # fx = a_t·tx + b_t
-        bf = geometry["back_to_front"]
-        self.a_b, self.b_b = bf["x_slope"], bf["x_offset"]                # fx = a_b·bx + b_b
-        if geometry["top"]["front_edge"] != "lower":
-            raise ValueError("Modellen antager, at Front-siden støder op til Top-strimlens nederste kant")
         fp = views_parts["front"].parts
         size = views_parts["front"].size
         body = {"barrel": fp["barrel_side"].mask(size),
@@ -68,14 +65,36 @@ class GunModel:
         cut_bh = fp["barrel_side"].bbox()[2]
         cut_hr = 0.5 * (fp["receiver_side"].bbox()[0] + fp["handguard_wood"].bbox()[2])
         cut_rs = fp["stock"].bbox()[0]
+        self._build(geometry, fg, [("barrel", 0, cut_bh, body["barrel"]), ("handguard", cut_bh, cut_hr, body["handguard"]),
+                                   ("receiver", cut_hr, cut_rs, body["receiver"])])
+
+    @classmethod
+    def auto(cls, geometry: dict, fg: dict[str, np.ndarray], n_segments: int = 3) -> "GunModel":
+        self = cls.__new__(cls)
+        cols = np.nonzero(fg["front"].any(0))[0]
+        cuts = np.linspace(cols.min(), cols.max() + 1, n_segments + 1)
+        names = ["muzzle", "middle", "rear"] if n_segments == 3 else [f"seg{i}" for i in range(n_segments)]
+        self._build(geometry, fg, [(n, cuts[i], cuts[i + 1], fg["front"]) for i, n in enumerate(names)])
+        return self
+
+    def _build(self, geometry: dict, fg: dict[str, np.ndarray], segs: list) -> None:
+        g_top = geometry["top"]["front"]
+        self.a_t, self.b_t = g_top["x_slope"], g_top["x_offset"]          # fx = a_t·tx + b_t (a_t < 0: spejlet)
+        bf = geometry["back_to_front"]
+        self.a_b, self.b_b = bf["x_slope"], bf["x_offset"]                # fx = a_b·bx + b_b
+        # Front (+Y) støder op til Top-strimlens nederste kant → +ty peger mod +Y
+        self.s_y = 1.0 if geometry["top"]["front_edge"] == "lower" else -1.0
         f_fg, t_fg = fg["front"], fg["top"]
-        self.segments = [self._segment(n, x0, x1, f_fg, t_fg, body[n]) for n, x0, x1 in
-                         (("barrel", 0, cut_bh), ("handguard", cut_bh, cut_hr), ("receiver", cut_hr, cut_rs))]
+        self.segments = [self._segment(n, x0, x1, f_fg, t_fg, body) for n, x0, x1, body in segs]
         self.length = float(f_fg.shape[1])
         self.front_h = f_fg.shape[0]
         self.top_h = t_fg.shape[0]
         self.back_w = fg["back"].shape[1]
         self.back_h = fg["back"].shape[0]
+
+    def _tx_range(self, fx0: float, fx1: float) -> tuple[float, float]:
+        a, b = (fx0 - self.b_t) / self.a_t, (fx1 - self.b_t) / self.a_t
+        return (a, b) if a <= b else (b, a)
 
     def _segment(self, name: str, fx0: float, fx1: float, f_fg: np.ndarray, t_fg: np.ndarray,
                  body: np.ndarray) -> Segment:
@@ -85,22 +104,35 @@ class GunModel:
         bcols = body[:, int(fx0):int(fx1)]
         last = np.array([len(c) - 1 - np.argmax(c[::-1]) for c in bcols.T if c.any()])
         fy_bot = float(np.percentile(last, 75)) + 3
-        tx0, tx1 = (fx0 - self.b_t) / self.a_t, (fx1 - self.b_t) / self.a_t
-        tcols = t_fg[:, max(0, int(tx0)):int(tx1)]
+        tx0, tx1 = self._tx_range(fx0, fx1)
+        tcols = t_fg[:, max(0, int(tx0)):max(0, int(tx1))]
         ext = [(np.argmax(c), len(c) - 1 - np.argmax(c[::-1])) for c in tcols.T if c.any()]
+        if not ext:  # Top dækker ikke segmentet (fx løbsmunding uden for Top-billedet)
+            ext = [(np.argmax(c), len(c) - 1 - np.argmax(c[::-1])) for c in t_fg.T if c.any()]
         lo, hi = np.median([e[0] for e in ext]), np.median([e[1] for e in ext])
-        return Segment(name, fx0, fx1, fy_top, fy_bot, 0.5 * (hi - lo) * self.a_t, 0.5 * (lo + hi))
+        return Segment(name, fx0, fx1, fy_top, fy_bot, 0.5 * (hi - lo) * abs(self.a_t), 0.5 * (lo + hi))
+
+    @property
+    def rear(self) -> Segment:
+        """Bagerste segment (kameraet sidder bag og over det)."""
+        return self.segments[-1]
+
+    @property
+    def grip(self) -> Segment:
+        """Segmentet, støttehånden holder om (AK: handguard)."""
+        return self.segments[len(self.segments) // 2]
 
     def faces(self) -> list[Face]:
         out = []
         for s in self.segments:
             z_top = -s.fy_top
-            # Top: tekstur (tx, ty) → X = −(a_t·tx + b_t), Y = (ty − ty_c)·a_t, Z = z_top
-            tx0, tx1 = (s.fx0 - self.b_t) / self.a_t, (s.fx1 - self.b_t) / self.a_t
-            tw = s.half_w / self.a_t + 2  # kun kassens bredde (uden ladehåndtag o.l.)
+            # Top: tekstur (tx, ty) → X = −(a_t·tx + b_t), Y = s_y·(ty − ty_c)·|a_t|, Z = z_top
+            tx0, tx1 = self._tx_range(s.fx0, s.fx1)
+            at = abs(self.a_t)
+            tw = s.half_w / at + 2  # kun kassens bredde (uden ladehåndtag o.l.)
             out.append(Face(s.name, "top", "top",
-                            O=np.array([-self.b_t, -s.ty_c * self.a_t, z_top]),
-                            eU=np.array([-self.a_t, 0, 0]), eV=np.array([0, self.a_t, 0]),
+                            O=np.array([-self.b_t, -self.s_y * s.ty_c * at, z_top]),
+                            eU=np.array([-self.a_t, 0, 0]), eV=np.array([0, self.s_y * at, 0]),
                             normal=np.array([0, 0, 1.0]), u0=tx0, u1=tx1, v0=s.ty_c - tw, v1=s.ty_c + tw))
             # Front (venstre side, +Y): (fx, fy) → X = −fx, Y = +half_w, Z = −fy
             out.append(Face(s.name, "front", "front",
@@ -153,7 +185,7 @@ def sample_camera(model: GunModel, cfg_fp, rng: np.random.Generator, size: tuple
     # Log-uniform afstand: tætte kameraer (stor bagende, som i in-game-eksemplerne) er hyppigst
     lo, hi = np.log(cfg_fp.dist_gunlen[0]), np.log(cfg_fp.dist_gunlen[1])
     dist = float(np.exp(rng.uniform(lo, hi))) * model.length
-    rec = model.segment("receiver")
+    rec = model.rear
     rear = np.array([-rec.fx1, 0.0, -rec.fy_top])
     C = rear + dist * np.array([-np.cos(pitch) * np.cos(yaw), sgn * np.cos(pitch) * np.sin(yaw), np.sin(pitch)])
     # Øjet sidder ved siden af og over våbnet, ikke inde i det. Minimumsafstande målt på

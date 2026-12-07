@@ -12,7 +12,7 @@ from chseed.data.augment import photometric
 from chseed.io import letterbox
 
 cfg = load_config("configs/default.yaml")
-HAVE_REFS = (cfg.artifacts / "refs" / "meta.json").exists() and (cfg.artifacts / "refs" / "stack_front.npy").exists()
+HAVE_REFS = all((cfg.artifacts / "refs" / i.id / "meta.json").exists() for i in cfg.items.items)
 needs_refs = pytest.mark.skipif(not HAVE_REFS, reason="kør chseed-audit + chseed-preprocess først")
 
 
@@ -23,13 +23,21 @@ def gen():
 
 
 @needs_refs
+@pytest.mark.parametrize("item", ["ak-47", "five-seven", "karambit", "hydra-gloves", "huntsman-knife"])
 @pytest.mark.parametrize("mode", ["first_person", "inspect", "part_crop"])
-def test_output_shape_all_modes(gen, mode):
+def test_output_shape_all_modes(gen, item, mode):
     rng = np.random.default_rng(1)
-    for _ in range(3):
-        img, meta = gen.sample(gen.seeds[int(rng.integers(len(gen.seeds)))], rng, mode)
+    for seed in (0, 661, 948):  # huntsman 948 mangler Top-view
+        img, meta = gen.sample(item, seed, rng, mode)
         assert img.shape == (cfg.model.input_size, cfg.model.input_size, 3) and img.dtype == np.uint8
         assert meta["mode"] == mode
+
+
+@needs_refs
+def test_catalog_classes():
+    from chseed.data.dataset import catalog_classes
+    cl = catalog_classes(cfg)
+    assert len(cl) == 22 * 1001 and cl[0] == ("ak-47", 0) and len(set(cl)) == len(cl)
 
 
 def test_hue_above_15_rejected_by_config():
@@ -60,7 +68,7 @@ def _circ_diff(a, b):
 def test_color_invariance_blue_gold_separation():
     """Blå- og guld-klynger inden for masken bevarer deres indbyrdes hue-afstand (< 20° ændring)."""
     from chseed.data.refs import RefBank
-    bank = RefBank(cfg.artifacts / "refs")
+    bank = RefBank(cfg.artifacts / "refs" / "ak-47")
     rgba = bank.rgba("front", 661).astype(np.float32)
     info = bank.masks("front")[1]
     rgb = rgba[..., :3]

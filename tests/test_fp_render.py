@@ -6,7 +6,7 @@ from chseed.data.fp_render import NEAR, Camera, GunModel, is_front_facing, look_
 from chseed.data.parts import load_parts
 
 cfg = load_config("configs/default.yaml")
-REFS = cfg.artifacts / "refs"
+REFS = cfg.artifacts / "refs" / "ak-47"
 pytestmark = pytest.mark.skipif(not (REFS / "meta.json").exists(), reason="kør chseed-preprocess først")
 
 
@@ -56,3 +56,26 @@ def test_side_view_shows_only_front_face(setup):
     faces, layer = render_gun(model, tex, cam)
     assert faces and {r.face.kind for r in faces} == {"front"}
     assert (layer[..., 3] > 0.5).sum() > 0.1 * W * H * 0.2
+
+
+@pytest.mark.parametrize("item", ["five-seven", "mac-10"])
+def test_auto_box_model_renders(item):
+    """Automatisk kassemodel (uden håndlavede dele) for våben med målt Top-geometri."""
+    from chseed.data.refs import RefBank
+    d = cfg.artifacts / "refs" / item
+    if not (d / "meta.json").exists():
+        pytest.skip("kør chseed-preprocess først")
+    bank = RefBank(d)
+    _, geo = load_parts(d / "parts.yaml")
+    assert geo, "geometri mangler i parts.yaml"
+    model = GunModel.auto(geo, {v: bank.masks(v)[0] for v in ("front", "back", "top")})
+    assert [s.name for s in model.segments] == ["muzzle", "middle", "rear"]
+    assert all(s.half_w > 0 and s.fy_bot > s.fy_top for s in model.segments)
+    tex = {v: bank.rgba(v, 1) for v in ("front", "back", "top")}
+    rng = np.random.default_rng(0)
+    covered = 0
+    for _ in range(10):
+        cam = sample_camera(model, cfg.augment.first_person, rng, (1280, 720))
+        _, layer = render_gun(model, tex, cam)
+        covered += (layer[..., 3] > 0.5).mean() > 0.02
+    assert covered >= 8

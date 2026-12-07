@@ -213,17 +213,18 @@ def _random_point(mask: np.ndarray, rng: np.random.Generator) -> tuple[int, int]
 
 
 def occlude_texture(tex: np.ndarray, vparts, info: np.ndarray, rng: np.random.Generator, occ,
-                    assets: Assets, hard: bool = False) -> np.ndarray:
+                    assets: Assets, hard: bool = False, stickers: bool = True, stattrak: bool = True) -> np.ndarray:
     """Stickers, StatTrak, slid og random erasing på en reference (RGBA float, alpha 0..1).
 
     Alt placeres i teksturrummet, så det følger fladens perspektiv ved projektion.
+    stickers/stattrak=False for genstande, der ikke kan have dem (knive, handsker).
     """
     fg = tex[..., 3] > 0.5
     parts = [p for n, p in vparts.parts.items() if p.informative and n != "stattrak_zone"]
     masks = {p.name: p.mask(vparts.size) & info for p in parts}
     areas = np.array([masks[p.name].sum() for p in parts], np.float64)
     p_sticker = min(1.0, occ.sticker_prob * (1.6 if hard else 1.0))
-    if parts and rng.random() < p_sticker:
+    if stickers and parts and rng.random() < p_sticker:
         n = int(rng.choice([1, 2, 3, 4, 5], p=[0.45, 0.25, 0.15, 0.1, 0.05]))
         for _ in range(n):
             part = parts[rng.choice(len(parts), p=areas / areas.sum())]
@@ -237,7 +238,7 @@ def occlude_texture(tex: np.ndarray, vparts, info: np.ndarray, rng: np.random.Ge
             st = rotate_rgba(st, rng.uniform(-30, 30))
             paste_rgba(tex, st, pt[0] - st.shape[1] // 2, pt[1] - st.shape[0] // 2, clip_alpha=fg)
     zone = vparts.parts.get("stattrak_zone")
-    if zone is not None and rng.random() < occ.stattrak_prob * (1.6 if hard else 1.0):
+    if stattrak and zone is not None and rng.random() < occ.stattrak_prob * (1.6 if hard else 1.0):
         x0, y0, x1, y1 = zone.bbox()
         w, h = int((x1 - x0) * rng.uniform(0.7, 1.0)), int((y1 - y0) * rng.uniform(0.7, 1.0))
         box = np.zeros((h, w, 4), np.float32)

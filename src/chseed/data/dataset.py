@@ -1,13 +1,18 @@
-"""Fase 2 – syntetisk query-generator og uendeligt PK-datasæt.
+"""Fase 2 – syntetisk query-generator (alle skins) og uendeligt PK-datasæt.
 
-Hver sample vælger én tilstand:
-  first_person  pseudo-3D-render (fp_render) i en fuld "skærm", beskåret som detektoren gør
-  inspect       50–100 % af en hel reference (Front/Back/Top) med moderat perspektiv
+En klasse er et (skin, seed)-par. Hver sample vælger én tilstand (fordeling pr. kind i items.yaml):
+  first_person  box:  pseudo-3D-kassemodel (fp_render) i en fuld "skærm" (våben med Top-geometri)
+                slab: Front/Back som skrå plade i en fuld skærm (knive, handsker)
+                Begge beskæres som detektoren gør.
+  inspect       50–100 % af en hel reference med moderat perspektiv
   part_crop     tæt crop af én informativ del + 0–20 % kontekst
 Output: kvadratisk letterbox (input_size) uint8 RGB – samme funktion som ved inferens.
 """
 from __future__ import annotations
 
+import json
+
+import cv2
 import numpy as np
 import torch
 from torch.utils.data import IterableDataset, get_worker_info
@@ -17,11 +22,55 @@ from chseed.data.augment import (Assets, composite, degrade, draw_hand, draw_hud
                                  photometric, shade_layer)
 from chseed.data.fp_render import GunModel, face_homography, render_gun, sample_camera
 from chseed.data.parts import load_parts
-from chseed.data.refs import RefBank
+from chseed.data.refs import RefBank, refs_dir
 from chseed.io import expand_box, letterbox
 
 MODES = ("first_person", "inspect", "part_crop")
-WORK_MAX = 2.0  # crop nedskaleres til højst WORK_MAX·input_size før degradering (hastighed)
+WORK_MAX = 1.3  # arbejdsopløsning ≤ WORK_MAX·input_size (stadig over input_size, så degradering/nedskalering virker)
+
+
+def catalog_classes(cfg: Config) -> list[tuple[str, int]]:
+    """Alle klasser (skin-id, seed) i katalogets rækkefølge – fra de preprocessede referencer."""
+    out = []
+    for it in cfg.items.items:
+        p = refs_dir(cfg.artifacts, it.id) / "meta.json"
+        if not p.exists():
+            raise FileNotFoundError(f"{p} mangler – kør chseed-audit og chseed-preprocess")
+        out += [(it.id, int(s)) for s in json.loads(p.read_text(encoding="utf-8"))["seeds"]]
+    return out
+
+
+class ItemContext:
+    """Alt, generatoren skal bruge for ét skin (lazy pr. worker)."""
+
+    def __init__(self, cfg: Config, item_id: str):
+        self.id = item_id
+        self.kind = cfg.items.kind(item_id)
+        self.bank = RefBank(refs_dir(cfg.artifacts, item_id))
+        self.views = self.bank.views
+        self.parts, self.geometry = load_parts(self.bank.dir / "parts.yaml")
+        fg = {v: self.bank.masks(v)[0] for v in self.views}
+        self.model: GunModel | None = None
+        if self.kind.first_person == "box" and self.geometry and "top" in fg:
+            hand_made = cfg.items.item(item_id).parts is not None
+            self.model = GunModel(self.parts, self.geometry, fg) if hand_made else GunModel.auto(self.geometry, fg)
+        # Greb/håndtag ≈ forgrund, der ikke varierer mellem seeds → ankerpunkter til hænder
+        self._grip: dict[str, np.ndarray] = {}
+
+    def grip_points(self, view: str) -> np.ndarray:
+        if view not in self._grip:
+            fg, info = self.bank.masks(view)
+            er = cv2.erode(fg.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+            ys, xs = np.nonzero(er & ~info)
+            if len(xs) < 50:
+                ys, xs = np.nonzero(fg)
+            self._grip[view] = np.stack([xs, ys], 1)
+        return self._grip[view]
+
+    def views_for(self, seed: int, probs: dict[str, float]) -> tuple[list[str], np.ndarray]:
+        vs = [v for v in self.views if probs.get(v, 0) > 0 and self.bank.has(v, seed)]
+        p = np.array([probs[v] for v in vs], np.float64)
+        return vs, p / p.sum()
 
 
 class SyntheticGenerator:
@@ -30,55 +79,84 @@ class SyntheticGenerator:
         self.size = cfg.model.input_size
         self.hard = hard
         self.raw = False  # True: returnér degraderet crop uden letterbox (samme RNG-forbrug)
-        self.bank = RefBank(cfg.artifacts / "refs")
-        self.seeds = self.bank.seeds
-        self.parts, self.geometry = load_parts(cfg.resolve(cfg.data.parts))
-        self.model = GunModel(self.parts, self.geometry, {v: self.bank.masks(v)[0] for v in ("front", "back", "top")})
+        self.mode_override = dict(mode_probs) if mode_probs else {}
         self.assets = Assets(cfg.resolve(cfg.data.backgrounds_dir), cfg.resolve(cfg.data.stickers_dir))
-        probs = dict(mode_probs or cfg.augment.mode_probs)
-        self.modes = [m for m in MODES if probs.get(m, 0) > 0]
-        p = np.array([probs[m] for m in self.modes], np.float64)
-        self.mode_p = p / p.sum()
+        self._ctx: dict[str, ItemContext] = {}
         occ = cfg.augment.occlusion
         f = 1.5 if hard else 1.0
         self.p_hand_fp, self.p_hand = min(1, occ.hand_prob_fp * f), min(1, 0.15 * f)
         self.p_hud_fp, self.p_hud = min(1, occ.hud_prob_fp * f), min(1, 0.2 * f)
 
+    def ctx(self, item_id: str) -> ItemContext:
+        if item_id not in self._ctx:
+            self._ctx[item_id] = ItemContext(self.cfg, item_id)
+        return self._ctx[item_id]
+
+    def mode_probs(self, item_id: str) -> tuple[list[str], np.ndarray]:
+        probs = {**self.ctx(item_id).kind.mode_probs, **self.mode_override}
+        modes = [m for m in MODES if probs.get(m, 0) > 0]
+        p = np.array([probs[m] for m in modes], np.float64)
+        return modes, p / p.sum()
+
     # ------------------------------------------------------------------ helpers
-    def texture(self, view: str, seed: int, rng: np.random.Generator) -> np.ndarray:
-        tex = self.bank.rgba(view, seed).astype(np.float32)
+    def texture(self, c: ItemContext, view: str, seed: int, rng: np.random.Generator) -> np.ndarray:
+        tex = c.bank.rgba(view, seed).astype(np.float32)
         tex[..., 3] /= 255.0
-        info = self.bank.masks(view)[1]
-        return occlude_texture(tex, self.parts[view], info, rng, self.cfg.augment.occlusion, self.assets, self.hard)
+        info = c.bank.masks(view)[1]
+        return occlude_texture(tex, c.parts[view], info, rng, self.cfg.augment.occlusion, self.assets, self.hard,
+                               stickers=c.kind.stickers, stattrak=c.kind.stattrak)
 
     def _finish(self, img: np.ndarray, rng: np.random.Generator) -> np.ndarray:
         h, w = img.shape[:2]
         cap = WORK_MAX * self.size
         if max(h, w) > cap:
-            import cv2
             s = cap / max(h, w)
             img = cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
         out = degrade(img, rng)
         return out if self.raw else letterbox(out, self.size)
 
-    # -------------------------------------------------------------- tilstande
-    def sample(self, seed: int, rng: np.random.Generator, mode: str | None = None) -> tuple[np.ndarray, dict]:
-        mode = mode or self.modes[rng.choice(len(self.modes), p=self.mode_p)]
-        if mode == "first_person":
-            return self.first_person(seed, rng)
-        return self.planar(seed, rng, part_crop=(mode == "part_crop"))
-
-    def first_person(self, seed: int, rng: np.random.Generator, full_screen: bool = False) -> tuple[np.ndarray, dict]:
-        """full_screen=True: returnér hele skærmen (ikke beskåret/letterboxet) + sand våben-bbox
-        (bruges til at måle detektorens hit-rate)."""
-        fp = self.cfg.augment.first_person
+    @staticmethod
+    def _screen(rng: np.random.Generator) -> tuple[int, int]:
         aspect = [16 / 9, 4 / 3, 1.0][rng.integers(3)]
         long = int(rng.integers(720, 1601))
-        W, H = long, int(round(long / aspect))
-        side = "back" if rng.random() < fp.alt_side_prob else "front"
+        return long, int(round(long / aspect))
+
+    @staticmethod
+    def _occluder(img: np.ndarray, rng: np.random.Generator) -> None:
+        """Mørk våbenlignende flade hen over (handsker holder altid et våben i first-person)."""
+        H, W = img.shape[:2]
+        cx, cy = rng.uniform(0.2, 0.8) * W, rng.uniform(0.2, 0.8) * H
+        ang = rng.uniform(0, np.pi)
+        L, T = rng.uniform(0.4, 1.2) * max(W, H), rng.uniform(0.08, 0.25) * min(W, H)
+        d, n = np.array([np.cos(ang), np.sin(ang)]), np.array([-np.sin(ang), np.cos(ang)])
+        pts = np.array([[cx, cy] + a * d * L / 2 + b * n * T / 2 for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+        m = np.zeros((H, W), np.uint8)
+        cv2.fillPoly(m, [pts.astype(np.int32).reshape(-1, 1, 2)], 1)
+        col = rng.uniform(20, 70) + rng.normal(0, 6, 3)
+        img[m.astype(bool)] = np.clip(col, 0, 255)
+
+    # -------------------------------------------------------------- tilstande
+    def sample(self, item_id: str, seed: int, rng: np.random.Generator, mode: str | None = None) -> tuple[np.ndarray, dict]:
+        if mode is None:
+            modes, p = self.mode_probs(item_id)
+            mode = modes[rng.choice(len(modes), p=p)]
+        if mode == "first_person":
+            return self.first_person(item_id, seed, rng)
+        return self.planar(item_id, seed, rng, part_crop=(mode == "part_crop"))
+
+    def first_person(self, item_id: str, seed: int, rng: np.random.Generator,
+                     full_screen: bool = False) -> tuple[np.ndarray, dict]:
+        """full_screen=True: returnér hele skærmen (ikke beskåret/letterboxet) + sand bbox
+        (bruges til at måle detektorens hit-rate)."""
+        c = self.ctx(item_id)
+        if c.model is None:
+            return self.slab(c, seed, rng, full_screen)
+        fp = self.cfg.augment.first_person
+        W, H = self._screen(rng)
+        side = "back" if rng.random() < c.kind.alt_side_prob else "front"
         hidden = "back" if side == "front" else "front"
-        tex = {side: self.texture(side, seed, rng), "top": self.texture("top", seed, rng),
-               hidden: self.bank.rgba(hidden, seed)}  # skjult side cull'es
+        tex = {side: self.texture(c, side, seed, rng), "top": self.texture(c, "top", seed, rng),
+               hidden: c.bank.rgba(hidden, seed)}  # skjult side cull'es
         light = rng.normal(size=3)
         light[2] = abs(light[2]) + 0.5
         light /= np.linalg.norm(light)
@@ -96,52 +174,124 @@ class SyntheticGenerator:
             return shade_layer(r.rgba, rng, lam, p[:, 1] - p[:, 0], graz)
 
         for _ in range(6):
-            cam = sample_camera(self.model, fp, rng, (W, H), side=side)
-            faces, layer = render_gun(self.model, tex, cam, shade=shade)
+            cam = sample_camera(c.model, fp, rng, (W, H), side=side)
+            faces, layer = render_gun(c.model, tex, cam, shade=shade)
             if (layer[..., 3] > 0.5).sum() > 0.02 * W * H:
                 break
         ys, xs = np.nonzero(layer[..., 3] > 0.3)
         if len(xs) == 0:  # ekstremt usandsynligt – fald tilbage til inspect
-            return self.planar(seed, rng, part_crop=False)
+            return self.planar(item_id, seed, rng, part_crop=False)
         gt = [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
-        if full_screen:
-            x0, y0, x1, y1 = 0, 0, W, H
-        else:
-            x0, y0, x1, y1 = expand_box(gt, rng.uniform(0, 0.15), W, H)
-        lay = layer[y0:y1, x0:x1]
-        img = composite(self.assets.background(rng, x1 - x0, y1 - y0), lay, rng)
-        if rng.random() < self.p_hand:
-            hg = self.model.segment("handguard")
+        x0, y0, x1, y1 = (0, 0, W, H) if full_screen else expand_box(gt, rng.uniform(0, 0.15), W, H)
+        sc = self._work_scale(x1 - x0, y1 - y0, full_screen)
+        lay = self._resize(layer[y0:y1, x0:x1], sc)
+        img = composite(self.assets.background(rng, lay.shape[1], lay.shape[0]), lay, rng)
+        if c.kind.hands and rng.random() < self.p_hand_fp:
+            hg = c.model.grip
             fx = 0.5 * (hg.fx0 + hg.fx1)
             sgn = 1 if side == "front" else -1
             pts = np.array([[-fx, sgn * hg.half_w, -60.0], [-fx, sgn * hg.half_w, -130.0]])
             pc = cam.to_cam(pts)
             if (pc[:, 2] > 5).all():
                 a, b = cam.project(pc)
-                draw_hand(img, rng, (a[0] - x0, b[1] - y0), 0.8 * float(np.linalg.norm(b - a)))
+                draw_hand(img, rng, ((a[0] - x0) * sc, (b[1] - y0) * sc), 0.8 * sc * float(np.linalg.norm(b - a)))
+        return self._fp_finish(img, rng, (W, H), (x0, y0, x1, y1), gt, side, full_screen, sc)
+
+    def _work_scale(self, w: int, h: int, full_screen: bool) -> float:
+        """Arbejd i ≤ WORK_MAX·input_size: baggrund, compositing, fotometri og HUD er de dyre trin,
+        og croppet nedskaleres alligevel bagefter (full_screen beholder fuld opløsning)."""
+        return 1.0 if full_screen else min(1.0, WORK_MAX * self.size / max(w, h))
+
+    @staticmethod
+    def _resize(a: np.ndarray, s: float) -> np.ndarray:
+        if s >= 1.0:
+            return a
+        return cv2.resize(a, (max(1, round(a.shape[1] * s)), max(1, round(a.shape[0] * s))), interpolation=cv2.INTER_AREA)
+
+    def _fp_finish(self, img, rng, screen, crop, gt, side, full_screen, sc: float = 1.0):
+        W, H = screen
+        x0, y0, x1, y1 = crop
         img = photometric(img, rng, self.cfg.augment.color)
-        if rng.random() < self.p_hud:
-            screen = np.zeros((H, W, 3), np.float32)
-            screen[y0:y1, x0:x1] = img
-            draw_hud(screen, rng)
-            img = screen[y0:y1, x0:x1]
+        if rng.random() < self.p_hud_fp:  # HUD tegnes på hele (skalerede) skærm og beskæres som våbnet
+            h, w = img.shape[:2]
+            oy, ox = round(y0 * sc), round(x0 * sc)
+            scr = np.zeros((max(round(H * sc), oy + h), max(round(W * sc), ox + w), 3), np.float32)
+            scr[oy:oy + h, ox:ox + w] = img
+            draw_hud(scr, rng)
+            img = scr[oy:oy + h, ox:ox + w]
         meta = {"mode": "first_person", "side": side, "crop": [x0, y0, x1, y1], "screen": [W, H], "gt_box": gt}
         if full_screen:
             return degrade(img, rng), meta
         return self._finish(img, rng), meta
 
-    def planar(self, seed: int, rng: np.random.Generator, part_crop: bool) -> tuple[np.ndarray, dict]:
-        import cv2
-        view = ["front", "back", "top"][rng.choice(3, p=[0.4, 0.4, 0.2])]
-        tex = self.texture(view, seed, rng)
+    def slab(self, c: ItemContext, seed: int, rng: np.random.Generator, full_screen: bool) -> tuple[np.ndarray, dict]:
+        """Front/Back som plan plade i 3D, set gennem et perspektivkamera og ofte beskåret af skærmkanten."""
+        W, H = self._screen(rng)
+        side = "back" if rng.random() < c.kind.alt_side_prob else "front"
+        tex = self.texture(c, side, seed, rng)
+        if rng.random() < 0.3:
+            tex = elastic(tex, rng, rng.uniform(0.5, 2.0))
+        th, tw = tex.shape[:2]
+        f = (W / 2) / np.tan(np.deg2rad(rng.uniform(*self.cfg.augment.first_person.fov_deg)) / 2)
+        corners = np.float32([[0, 0], [tw, 0], [tw, th], [0, th]])
+        for _ in range(6):
+            yaw, pitch = np.deg2rad(rng.uniform(-60, 60)), np.deg2rad(rng.uniform(-45, 45))
+            roll = np.deg2rad(rng.uniform(-60, 60))
+            Rz = np.array([[np.cos(roll), -np.sin(roll), 0], [np.sin(roll), np.cos(roll), 0], [0, 0, 1]])
+            Rx = np.array([[1, 0, 0], [0, np.cos(pitch), -np.sin(pitch)], [0, np.sin(pitch), np.cos(pitch)]])
+            Ry = np.array([[np.cos(yaw), 0, np.sin(yaw)], [0, 1, 0], [-np.sin(yaw), 0, np.cos(yaw)]])
+            P = np.c_[corners - [tw / 2, th / 2], np.zeros(4)] @ (Ry @ Rx @ Rz).T
+            target = rng.uniform(0.35, 1.1) * W           # længste side på skærmen (før perspektiv)
+            d = max(f * max(tw, th) / target, float(-P[:, 2].min()) + 0.2 * max(tw, th))
+            Z = P[:, 2] + d
+            cx, cy = rng.uniform(0.35, 0.85) * W, rng.uniform(0.4, 0.95) * H   # oftest nederst til højre
+            dst = np.c_[f * P[:, 0] / Z + cx, f * P[:, 1] / Z + cy].astype(np.float32)
+            bx0, by0 = np.floor(np.maximum(dst.min(0), 0)).astype(int)
+            bx1, by1 = np.ceil(np.minimum(dst.max(0), [W, H])).astype(int)
+            if bx1 - bx0 < 16 or by1 - by0 < 16:
+                continue
+            Hm = cv2.getPerspectiveTransform(corners, (dst - [bx0, by0]).astype(np.float32))
+            lay = cv2.warpPerspective(tex, Hm, (bx1 - bx0, by1 - by0), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0, 0))
+            if (lay[..., 3] > 0.5).sum() > 0.02 * W * H:
+                break
+        ys, xs = np.nonzero(lay[..., 3] > 0.3)
+        if len(xs) == 0:
+            return self.planar(c.id, seed, rng, part_crop=False)
+        gt = [int(xs.min()) + bx0, int(ys.min()) + by0, int(xs.max()) + 1 + bx0, int(ys.max()) + 1 + by0]
+        x0, y0, x1, y1 = (0, 0, W, H) if full_screen else expand_box(gt, rng.uniform(0, 0.15), W, H)
+        sc = self._work_scale(x1 - x0, y1 - y0, full_screen)
+        lay = shade_layer(self._resize(lay, sc), rng, rng.uniform(0.5, 1.2), rng.normal(size=2), rng.uniform(0, 1))
+        canvas = np.zeros((max(1, round((y1 - y0) * sc)), max(1, round((x1 - x0) * sc)), 4), np.float32)
+        oy, ox = round((by0 - y0) * sc), round((bx0 - x0) * sc)  # pladens hjørne i det skalerede crop
+        sy0, sx0 = max(0, -oy), max(0, -ox)
+        ty0, tx0 = max(0, oy), max(0, ox)
+        hh = min(lay.shape[0] - sy0, canvas.shape[0] - ty0)
+        ww = min(lay.shape[1] - sx0, canvas.shape[1] - tx0)
+        if hh > 0 and ww > 0:
+            canvas[ty0:ty0 + hh, tx0:tx0 + ww] = lay[sy0:sy0 + hh, sx0:sx0 + ww]
+        img = composite(self.assets.background(rng, canvas.shape[1], canvas.shape[0]), canvas, rng)
+        if c.kind.hands and rng.random() < self.p_hand_fp:
+            g = c.grip_points(side)
+            gx, gy = g[rng.integers(len(g))]
+            q = (cv2.perspectiveTransform(np.float32([[[gx, gy]]]), Hm)[0, 0] + [bx0 - x0, by0 - y0]) * sc
+            draw_hand(img, rng, (float(q[0]), float(q[1])), rng.uniform(0.06, 0.14) * max(img.shape[:2]))
+        if not c.kind.hands and rng.random() < 0.5:
+            self._occluder(img, rng)
+        return self._fp_finish(img, rng, (W, H), (x0, y0, x1, y1), gt, side, full_screen, sc)
+
+    def planar(self, item_id: str, seed: int, rng: np.random.Generator, part_crop: bool) -> tuple[np.ndarray, dict]:
+        c = self.ctx(item_id)
+        vs, vp_ = c.views_for(seed, c.kind.view_probs)
+        view = vs[rng.choice(len(vs), p=vp_)]
+        tex = self.texture(c, view, seed, rng)
         if rng.random() < 0.5:
             tex = elastic(tex, rng, rng.uniform(0.5, 3.0))
-        vp = self.parts[view]
-        fg = self.bank.masks(view)[0]
+        vp = c.parts[view]
+        fg = c.bank.masks(view)[0]
         ys, xs = np.nonzero(fg)
         bx0, by0, bx1, by1 = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
-        if part_crop:
-            cands = [p for n, p in vp.parts.items() if p.informative and n not in ("stattrak_zone", "buttplate")]
+        cands = [p for n, p in vp.parts.items() if p.informative and n not in ("stattrak_zone", "buttplate")]
+        if part_crop and cands:
             part = cands[rng.integers(len(cands))]
             win = expand_box(part.bbox(), rng.uniform(0, 0.2), fg.shape[1], fg.shape[0])
         else:
@@ -154,12 +304,12 @@ class SyntheticGenerator:
             win = (wx0, wy0, wx0 + ww, wy0 + wh)
         wx0, wy0, wx1, wy1 = win
         src = np.float32([[wx0, wy0], [wx1, wy0], [wx1, wy1], [wx0, wy1]])
-        S = self.size * rng.uniform(0.5, 1.3) * 1.5
+        S = min(self.size * rng.uniform(0.5, 1.3) * 1.5, WORK_MAX * self.size / 1.3)
         s = S / max(wx1 - wx0, wy1 - wy0)
         th = np.deg2rad(rng.uniform(-25, 25))
         Rm = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
-        c = src.mean(0)
-        dst = ((src - c) * s) @ Rm.T
+        ctr = src.mean(0)
+        dst = ((src - ctr) * s) @ Rm.T
         j = rng.uniform(0, 0.25) * S
         dst += rng.uniform(-j, j, dst.shape)
         dst -= dst.min(0)
@@ -170,13 +320,18 @@ class SyntheticGenerator:
         layer = cv2.warpPerspective(tex, Hm, (cw, ch), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0, 0))
         layer = shade_layer(layer, rng, rng.uniform(0.5, 1.2), rng.normal(size=2), rng.uniform(0, 1))
         img = composite(self.assets.background(rng, cw, ch), layer, rng)
-        if rng.random() < self.p_hand:
+        if c.kind.hands and rng.random() < self.p_hand:
             hg = vp.parts.get("handguard_wood") or vp.parts.get("handguard_top")
-            if hg is not None:
+            if hg is not None:  # AK-47: hånd om handguarden
                 hx0, hy0, hx1, hy1 = hg.bbox()
-                p = cv2.perspectiveTransform(np.float32([[[(hx0 + hx1) / 2, hy1], [(hx0 + hx1) / 2, hy0]]]), Hm)[0]
-                if 0 <= p[0, 0] < cw and 0 <= p[0, 1] < ch:
-                    draw_hand(img, rng, (float(p[0, 0]), float(p[0, 1])), 0.6 * float(np.linalg.norm(p[0] - p[1])))
+                pts = [[(hx0 + hx1) / 2, hy1], [(hx0 + hx1) / 2, hy0]]
+            else:  # øvrige: hånd om et punkt på grebet/håndtaget
+                g = c.grip_points(view)
+                gx, gy = g[rng.integers(len(g))]
+                pts = [[gx, gy], [gx, gy - 0.25 * (by1 - by0)]]
+            p = cv2.perspectiveTransform(np.float32([pts]), Hm)[0]
+            if 0 <= p[0, 0] < cw and 0 <= p[0, 1] < ch:
+                draw_hand(img, rng, (float(p[0, 0]), float(p[0, 1])), 0.6 * float(np.linalg.norm(p[0] - p[1])))
         img = photometric(img, rng, self.cfg.augment.color)
         if rng.random() < self.p_hud:
             draw_hud(img, rng)
@@ -184,28 +339,32 @@ class SyntheticGenerator:
 
 
 class PKBatches(IterableDataset):
-    """Uendelig strøm af færdige batches: P seeds × K syntetiske samples (ny augmentation hver gang).
+    """Uendelig strøm af færdige batches: P klasser × K syntetiske samples (ny augmentation hver gang).
 
-    Hver DataLoader-worker bygger hele batches (brug batch_size=None).
+    `classes` er listen af (skin-id, seed); label = indeks i listen. Hver DataLoader-worker
+    bygger hele batches (brug batch_size=None).
     """
 
-    def __init__(self, cfg: Config, P: int, K: int, base_seed: int, mode_probs: dict | None = None):
-        self.cfg, self.P, self.K, self.base_seed, self.mode_probs = cfg, P, K, base_seed, mode_probs
+    def __init__(self, cfg: Config, classes: list[tuple[str, int]], P: int, K: int, base_seed: int,
+                 mode_probs: dict | None = None):
+        self.cfg, self.classes, self.P, self.K = cfg, classes, P, K
+        self.base_seed, self.mode_probs = base_seed, mode_probs
         self.gen: SyntheticGenerator | None = None
 
     def __iter__(self):
+        cv2.setNumThreads(1)
         wi = get_worker_info()
         wid = wi.id if wi is not None else 0
         rng = np.random.default_rng([self.base_seed, wid])
         if self.gen is None:
             self.gen = SyntheticGenerator(self.cfg, mode_probs=self.mode_probs)
-        seeds = np.array(self.gen.seeds)
         while True:
-            idx = rng.choice(len(seeds), self.P, replace=False)
+            idx = rng.choice(len(self.classes), self.P, replace=False)
             imgs, labels = [], []
             for i in idx:
+                item_id, seed = self.classes[i]
                 for _ in range(self.K):
-                    img, _ = self.gen.sample(int(seeds[i]), rng)
+                    img, _ = self.gen.sample(item_id, seed, rng)
                     imgs.append(img)
                     labels.append(int(i))
             x = torch.from_numpy(np.stack(imgs)).permute(0, 3, 1, 2).contiguous()
