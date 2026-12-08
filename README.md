@@ -73,6 +73,29 @@ og hentes med `python "Learning data/Data_scraper.py"` (ca. 65 000 billeder, 4,7
 **Diskplads:** `artifacts/refs/` fylder ca. 32 GB, fordi preprocessing skriver ukomprimerede
 memmap-stakke til generatoren (31 GB). Inferens og web bruger kun visningskopierne og maskerne (< 1 GB).
 
+## Kør programmet
+
+Kræver en trænet router (`artifacts/router/router.pt`) og mindst én specialist
+(`artifacts/specialists/<skin>/`). Kør fra repo-roden:
+
+```powershell
+.venv\Scripts\chseed-serve.exe                    # hjemmesiden → http://127.0.0.1:8000
+.venv\Scripts\chseed-serve.exe --host 0.0.0.0     # også tilgængelig fra andre enheder på netværket
+```
+
+Upload et screenshot, og vælg **Model** øverst: *Auto* (routeren finder skinnet) eller en bestemt
+specialist. Første analyse efter start tager nogle sekunder, mens modellerne varmes op. Serveren
+ser kun de specialister, der var færdige, da den startede, så genstart den, når nye er trænet.
+
+Ét billede fra terminalen (uden hjemmesiden):
+
+```powershell
+.venv\Scripts\chseed-predict.exe --image "screenshot.jpg"                   # Auto
+.venv\Scripts\chseed-predict.exe --image "screenshot.jpg" --item karambit   # bestemt specialist
+```
+
+Mangler der specialister, trænes de med `python scripts/train_specialists.py` (se næste afsnit).
+
 ## Hele flowet
 
 | Fase | Kommando | Output |
