@@ -48,8 +48,8 @@ class _FakeModel(torch.nn.Module):
 
 
 def test_flip_tta_takes_max():
-    from chseed.retrieval.predict import Predictor
-    p = Predictor.__new__(Predictor)
+    from chseed.retrieval.predict import Specialist
+    p = Specialist.__new__(Specialist)
     p.model, p.head, p.device = _FakeModel(), _FakeHead(), torch.device("cpu")
     img = np.zeros((1, 8, 8, 3), np.uint8)
     img[:, :, :4] = 255  # venstre halvdel hvid

@@ -1,6 +1,6 @@
 # CPU-inferens af seed-finderen. Træningsdata ("Learning data/") er IKKE med i imaget.
 # Artefakter mountes som volumes (se docker-compose.yml):
-#   artifacts/ckpt/best.pt, artifacts/index/, artifacts/refs/
+#   artifacts/router/, artifacts/specialists/, artifacts/refs/
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 \

@@ -1,4 +1,5 @@
-"""API-tests med en dummy-model (2 skins × 5 seeds) – ingen GPU eller checkpoint nødvendig."""
+"""API-tests med en dummy-predictor (router + 2 specialister à 5 seeds, 1 skin uden specialist)
+– ingen GPU eller checkpoint nødvendig."""
 import io
 import json
 
@@ -13,14 +14,19 @@ from chseed.retrieval.predict import combine, softmax
 SEEDS = [3, 17, 555, 661, 999]
 
 
-ITEMS = [{"id": "ak-47", "name": "AK-47 | Case Hardened", "kind": "rifle", "views": ["front", "back", "top"]},
-         {"id": "karambit", "name": "★ Karambit | Case Hardened", "kind": "knife", "views": ["front", "back"]}]
+ITEMS = [{"id": "ak-47", "name": "AK-47 | Case Hardened", "kind": "rifle", "views": ["front", "back", "top"],
+          "available": True},
+         {"id": "karambit", "name": "★ Karambit | Case Hardened", "kind": "knife", "views": ["front", "back"],
+          "available": True},
+         {"id": "nomad-knife", "name": "★ Nomad Knife | Case Hardened", "kind": "knife", "views": ["front", "back"],
+          "available": False}]
 
 
 class DummyPredictor:
     ckpt_hash = "dummy0123456789"
     device = "cpu"
     items = ITEMS
+    n_specialists = 2
 
     def __init__(self):
         self.calls = []
@@ -33,15 +39,16 @@ class DummyPredictor:
         order = np.argsort(-p)
         h, w = rgb.shape[:2]
         box = crop or (0, 0, w, h)
-        info = {"id": it["id"], "name": it["name"], "probability": 0.9}
+        info = {"id": it["id"], "name": it["name"], "probability": None if item else 0.9}
         return {
-            "item": info, "item_forced": item is not None, "item_candidates": [info],
+            "item": info, "item_forced": item is not None, "item_candidates": [] if item else [info],
+            "specialist": it["id"], "specialist_available": True,
             "results": [{"rank": r + 1, "seed": SEEDS[j], "probability": float(p[j]), "matched_view": None,
                          "score": 0.0, "inliers": None,
                          "reference_urls": {v: f"/api/reference/{it['id']}/{v}/{SEEDS[j]}" for v in it["views"]}}
                         for r, j in enumerate(order[:3])],
             "crop_used": dict(zip("xywh", box)), "auto_crop": False, "low_confidence": False,
-            "timing_ms": {"detect": 0, "classify": 1, "rerank": 0, "total": 1},
+            "timing_ms": {"detect": 0, "route": 1, "classify": 1, "total": 2},
         }
 
 
@@ -65,7 +72,7 @@ def img_bytes(fmt="JPEG", size=(320, 180)) -> bytes:
 def test_health(client):
     r = client.get("/api/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "model": "dummy0123456789", "device": "cpu"}
+    assert r.json() == {"status": "ok", "model": "dummy0123456789", "specialists": 2, "device": "cpu"}
 
 
 def test_index_page(client):
@@ -75,15 +82,16 @@ def test_index_page(client):
 
 def test_items(client):
     r = client.get("/api/items")
-    assert r.status_code == 200 and [i["id"] for i in r.json()] == ["ak-47", "karambit"]
+    assert r.status_code == 200 and [i["id"] for i in r.json()] == ["ak-47", "karambit", "nomad-knife"]
+    assert [i["available"] for i in r.json()] == [True, True, False]
 
 
 def test_predict_schema(client):
     r = client.post("/api/predict", files={"file": ("shot.jpg", img_bytes(), "image/jpeg")})
     assert r.status_code == 200, r.text
     d = r.json()
-    assert set(d) == {"item", "item_forced", "item_candidates", "results", "crop_used", "auto_crop",
-                      "low_confidence", "timing_ms"}
+    assert set(d) == {"item", "item_forced", "item_candidates", "specialist", "specialist_available", "results",
+                      "crop_used", "auto_crop", "low_confidence", "timing_ms"}
     assert set(d["item"]) == {"id", "name", "probability"} and d["item_forced"] is False
     assert [x["rank"] for x in d["results"]] == [1, 2, 3]
     probs = [x["probability"] for x in d["results"]]
@@ -92,7 +100,7 @@ def test_predict_schema(client):
         assert set(x) == {"rank", "seed", "probability", "matched_view", "score", "inliers", "reference_urls"}
         assert set(x["reference_urls"]) == {"front", "back"}  # kniv: ingen Top-reference
     assert set(d["crop_used"]) == {"x", "y", "w", "h"}
-    assert set(d["timing_ms"]) == {"detect", "classify", "rerank", "total"}
+    assert set(d["timing_ms"]) == {"detect", "route", "classify", "total"}
 
 
 def test_predict_with_crop_overrides(client):
@@ -106,9 +114,18 @@ def test_predict_forced_item(client):
     r = client.post("/api/predict", files={"file": ("shot.jpg", img_bytes(), "image/jpeg")}, data={"item": "ak-47"})
     assert r.status_code == 200
     d = r.json()
-    assert d["item"]["id"] == "ak-47" and d["item_forced"] is True
+    assert d["item"]["id"] == "ak-47" and d["item_forced"] is True and d["specialist"] == "ak-47"
+    assert d["item_candidates"] == []  # routeren springes over
     assert set(d["results"][0]["reference_urls"]) == {"front", "back", "top"}
     assert client.dummy.calls[-1][2] == "ak-47"
+
+
+def test_predict_item_without_specialist(client):
+    n = len(client.dummy.calls)
+    r = client.post("/api/predict", files={"file": ("shot.jpg", img_bytes(), "image/jpeg")},
+                    data={"item": "nomad-knife"})
+    assert r.status_code == 400 and "no specialist" in r.json()["error"]
+    assert len(client.dummy.calls) == n  # afvist før modellen kaldes
 
 
 def test_predict_unknown_item(client):

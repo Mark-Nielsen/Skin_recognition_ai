@@ -1,20 +1,26 @@
 import json
 
 import pytest
+import torch
 
 from chseed.config import load_config
-from chseed.retrieval.predict import IndexMismatchError, Predictor, ckpt_hash
+from chseed.retrieval.predict import IndexMismatchError, Specialist, ckpt_hash
+
+
+def _cfg(tmp_path):
+    cfg = load_config("configs/default.yaml")
+    cfg.paths.artifacts = tmp_path
+    return cfg
 
 
 def test_index_refuses_wrong_ckpt_hash(tmp_path):
-    ckpt = tmp_path / "model.pt"
-    ckpt.write_bytes(b"et checkpoint")
-    idx = tmp_path / "index"
-    idx.mkdir()
-    (idx / "meta.json").write_text(json.dumps({"ckpt_hash": "forkert", "beta": 0.0}), encoding="utf-8")
-    cfg = load_config("configs/default.yaml")
+    cfg = _cfg(tmp_path)
+    d = cfg.specialist_dir("karambit")
+    d.mkdir(parents=True)
+    (d / "best.pt").write_bytes(b"et checkpoint")
+    (d / "index.json").write_text(json.dumps({"ckpt_hash": "forkert"}), encoding="utf-8")
     with pytest.raises(IndexMismatchError):
-        Predictor(cfg, ckpt, index_dir=idx, use_detector=False)
+        Specialist(cfg, "karambit", torch.device("cpu"))
 
 
 def test_ckpt_hash_changes_with_content(tmp_path):
@@ -25,7 +31,21 @@ def test_ckpt_hash_changes_with_content(tmp_path):
 
 
 def test_missing_index(tmp_path):
-    ckpt = tmp_path / "model.pt"
-    ckpt.write_bytes(b"x")
+    cfg = _cfg(tmp_path)
+    d = cfg.specialist_dir("karambit")
+    d.mkdir(parents=True)
+    (d / "best.pt").write_bytes(b"x")
     with pytest.raises(FileNotFoundError):
-        Predictor(load_config("configs/default.yaml"), ckpt, index_dir=tmp_path / "ingen", use_detector=False)
+        Specialist(cfg, "karambit", torch.device("cpu"))
+
+
+def test_index_valid_detects_stale_index(tmp_path):
+    from chseed.retrieval.index import index_valid
+    cfg = _cfg(tmp_path)
+    d = cfg.specialist_dir("karambit")
+    d.mkdir(parents=True)
+    (d / "best.pt").write_bytes(b"v1")
+    (d / "index.json").write_text(json.dumps({"ckpt_hash": ckpt_hash(d / "best.pt")}), encoding="utf-8")
+    assert index_valid(cfg, "karambit")
+    (d / "best.pt").write_bytes(b"v2")
+    assert not index_valid(cfg, "karambit")

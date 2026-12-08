@@ -12,10 +12,18 @@
 <body>
   <header class="top">
     <h1>Case Hardened <span>Pattern Finder</span></h1>
-    <p class="lead">Upload a CS2 screenshot of any Case Hardened skin. The tool recognises the weapon, knife or gloves and shows the 3 most likely pattern seeds, with reference images so you can compare.</p>
+    <p class="lead">Upload a CS2 screenshot of any Case Hardened skin. A router recognises the weapon, knife or gloves and sends the image to a specialist model trained only on that skin, which shows the 3 most likely pattern seeds with reference images so you can compare.</p>
   </header>
 
   <main>
+    <div class="model-bar">
+      <label class="skin-pick" for="skin-select">
+        <span>Model</span>
+        <select id="skin-select" aria-describedby="model-hint"></select>
+      </label>
+      <p id="model-hint" class="hint">“Auto” lets the router pick the specialist. Choose a specialist yourself if you already know the skin.</p>
+    </div>
+
     <section id="drop" class="drop" tabindex="0" aria-label="Upload image">
       <input id="file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
       <div class="drop-inner">
@@ -44,15 +52,13 @@
         <div id="loading" class="loading" hidden><span class="spinner"></span> Analysing the image …</div>
         <div id="skin" class="skin" hidden>
           <div class="skin-main">
-            <span class="skin-label">Detected skin</span>
+            <span id="skin-label" class="skin-label">Detected skin</span>
             <strong id="skin-name"></strong>
             <span id="skin-prob" class="skin-prob"></span>
           </div>
-          <label class="skin-pick">
-            <span>Wrong skin?</span>
-            <select id="skin-select" aria-label="Choose the skin manually"></select>
-          </label>
+          <span id="skin-hint" class="hint">Wrong skin? Choose the right specialist under “Model”.</span>
         </div>
+        <div id="nospec" class="banner warn" hidden>There is no specialist model for this skin yet, so no pattern seeds can be shown.</div>
         <div id="lowconf" class="banner warn" hidden>Uncertain result – try a sharper image or crop tighter around the skin.</div>
         <div id="cards" class="cards"></div>
         <p id="meta" class="hint meta"></p>

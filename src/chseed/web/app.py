@@ -3,12 +3,14 @@
     chseed-serve --config configs/default.yaml [--host 0.0.0.0] [--port 8000]
 
 GET  /                                    → static/index.html (engelsk UI)
-GET  /api/health                          → {"status", "model" (ckpt-hash), "device"}
-GET  /api/items                           → [{"id", "name", "kind", "views"}] – alle skins, programmet kender
+GET  /api/health                          → {"status", "model" (router-hash), "specialists", "device"}
+GET  /api/items                           → [{"id", "name", "kind", "views", "available"}] – alle skins;
+                                            available = der findes en trænet specialist
 POST /api/predict                         → multipart: file (påkrævet .jpg/.jpeg/.png), crop (valgfri JSON
-                                            {x,y,w,h}), item (valgfrit skin-id: spring skin-genkendelsen over)
+                                            {x,y,w,h}), item (valgfrit skin-id: brug den specialist direkte
+                                            i stedet for routeren)
 GET  /api/reference/{item}/{view}/{seed}  → WebP fra artifacts/refs/<item>/ (transparent baggrund)
-Model og index loades én gang ved startup; inferens kører i threadpool med én lock (i Predictor).
+Router og specialister loades ved startup; inferens kører i threadpool med én lock (i Predictor).
 Fejlbeskeder er på engelsk og vises direkte i UI'et.
 """
 from __future__ import annotations
@@ -112,14 +114,14 @@ def parse_crop(crop: str | None) -> tuple[int, int, int, int] | None:
 
 
 def create_app(cfg: Config, predictor_factory=None) -> FastAPI:
-    """predictor_factory: callable → objekt med .predict(rgb, crop, item), .items, .ckpt_hash, .device
-    (dummy i tests)."""
+    """predictor_factory: callable → objekt med .predict(rgb, crop, item), .items, .ckpt_hash, .device,
+    .n_specialists (dummy i tests)."""
     web = cfg.web
     state: dict = {}
 
     def default_factory():
         from chseed.retrieval.predict import Predictor
-        return Predictor(cfg, cfg.artifacts / "ckpt" / "best.pt")
+        return Predictor(cfg)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -149,7 +151,8 @@ def create_app(cfg: Config, predictor_factory=None) -> FastAPI:
     @app.get("/api/health")
     async def health():
         p = state["predictor"]
-        return {"status": "ok", "model": p.ckpt_hash, "device": "cuda" if str(p.device).startswith("cuda") else "cpu"}
+        return {"status": "ok", "model": p.ckpt_hash, "specialists": p.n_specialists,
+                "device": "cuda" if str(p.device).startswith("cuda") else "cpu"}
 
     @app.get("/api/items")
     async def items():
@@ -164,8 +167,13 @@ def create_app(cfg: Config, predictor_factory=None) -> FastAPI:
         if not limiter.allow(ip):
             return err(429, "Too many requests. Please wait a moment and try again.")
         item = item or None
-        if item is not None and item not in {i["id"] for i in state["predictor"].items}:
-            raise UploadError(400, "Unknown skin. Choose one from the list.")
+        if item is not None:
+            known = {i["id"]: i for i in state["predictor"].items}
+            if item not in known:
+                raise UploadError(400, "Unknown skin. Choose one from the list.")
+            if not known[item].get("available", True):
+                raise UploadError(400, f"There is no specialist model for {known[item]['name']} yet. "
+                                       "Choose another one or use Auto.")
         check_extension(file.filename)
         data = await file.read()
         check_size(len(data), web)

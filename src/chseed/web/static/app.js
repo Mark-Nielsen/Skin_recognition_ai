@@ -1,5 +1,6 @@
 "use strict";
-// Case Hardened Pattern Finder frontend: upload → /api/predict → skin + result cards. No frameworks.
+// Case Hardened Pattern Finder frontend: upload → /api/predict (router → specialist) → skin + result cards.
+// No frameworks.
 
 const MAX_MB = 15;
 const OK_EXT = [".jpg", ".jpeg", ".png"];
@@ -11,6 +12,7 @@ const drop = $("drop"), fileInput = $("file"), errBox = $("error"), work = $("wo
 const preview = $("preview"), againBtn = $("again"), loading = $("loading"), lowconf = $("lowconf");
 const cards = $("cards"), meta = $("meta"), modal = $("modal");
 const skinBox = $("skin"), skinName = $("skin-name"), skinProb = $("skin-prob"), skinSelect = $("skin-select");
+const skinLabel = $("skin-label"), skinHint = $("skin-hint"), nospec = $("nospec");
 
 let currentFile = null, cropper = null, lastResult = null, lastCrop = null, busy = false;
 
@@ -29,15 +31,19 @@ function validateFile(f) {
   return null;
 }
 
-// --- skin list (for manual override) ---------------------------------------
+// --- model list: Auto (router) or a specialist ------------------------------
 async function loadItems() {
+  skinSelect.append(new Option("Auto – detect the skin", ""));
   try {
     const res = await fetch("/api/items");
     if (!res.ok) return;
     const items = await res.json();
-    const auto = new Option("Detect automatically", "");
-    skinSelect.append(auto, ...items.map((it) => new Option(it.name, it.id)));
-  } catch { /* the select simply stays empty */ }
+    skinSelect.append(...items.map((it) => {
+      const o = new Option(it.available ? `${it.name} specialist` : `${it.name} (not trained yet)`, it.id);
+      o.disabled = !it.available;
+      return o;
+    }));
+  } catch { /* only Auto is offered */ }
 }
 
 function handleFile(f) {
@@ -47,7 +53,6 @@ function handleFile(f) {
   showError("");
   currentFile = f;
   lastCrop = null;
-  skinSelect.value = "";
   if (cropper) { cropper.destroy(); cropper = null; }
   if (preview.src) URL.revokeObjectURL(preview.src);
   preview.src = URL.createObjectURL(f);
@@ -55,6 +60,7 @@ function handleFile(f) {
   cards.innerHTML = "";
   meta.textContent = "";
   lowconf.hidden = true;
+  nospec.hidden = true;
   skinBox.hidden = true;
   preview.onload = () => {
     cropper = new Cropper(preview, {
@@ -103,8 +109,11 @@ function render(data) {
     cropper.setData({ x: c.x, y: c.y, width: c.w, height: c.h });
   }
   skinBox.hidden = false;
+  skinLabel.textContent = data.item_forced ? "Specialist" : "Detected skin";
   skinName.textContent = data.item.name;
   skinProb.textContent = data.item_forced ? "chosen by you" : pct(data.item.probability);
+  skinHint.hidden = data.item_forced;
+  nospec.hidden = data.specialist_available !== false;
   const others = (data.item_candidates || []).filter((o) => o.id !== data.item.id && o.probability >= 0.05);
   skinProb.title = others.length ? "Also possible: " + others.map((o) => `${o.name} (${pct(o.probability)})`).join(", ") : "";
   lowconf.hidden = !data.low_confidence;
@@ -113,6 +122,7 @@ function render(data) {
   const t = data.timing_ms || {};
   meta.textContent = `${data.auto_crop ? "The skin was located automatically." : "The whole image / your crop was used."} `
     + `Time: ${Math.round(t.total || 0)} ms. Confidence is relative between the top candidates.`;
+  if (!data.results.length) meta.textContent = "";
 }
 
 function refImg(view, url, matched) {
@@ -191,7 +201,7 @@ document.addEventListener("paste", (e) => {
   if (f) handleFile(f);
 });
 againBtn.addEventListener("click", () => analyse(currentCrop()));
-skinSelect.addEventListener("change", () => analyse(lastCrop));
+skinSelect.addEventListener("change", () => { if (currentFile) analyse(lastCrop); });
 $("reset").addEventListener("click", () => {
   if (cropper) { cropper.destroy(); cropper = null; }
   currentFile = null; lastResult = null; lastCrop = null;

@@ -83,7 +83,10 @@ h2 { font-size: 1.1rem; margin: 0 0 4px; }
 .skin-prob { font-weight: 600; color: var(--gold); font-variant-numeric: tabular-nums; }
 .skin-pick { display: flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--muted); }
 .skin-pick select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
-  border-radius: 8px; padding: 5px 8px; max-width: 220px; }
+  border-radius: 8px; padding: 5px 8px; max-width: min(320px, 70vw); }
+.skin-pick span { font-weight: 600; color: var(--text); }
+.model-bar { display: flex; align-items: center; gap: 4px 14px; flex-wrap: wrap; margin-bottom: 12px; }
+.model-bar .hint { margin: 0; }
 
 .loading { display: flex; align-items: center; gap: 10px; color: var(--muted); padding: 8px 0; }
 .spinner { width: 18px; height: 18px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
