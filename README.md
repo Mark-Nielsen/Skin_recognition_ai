@@ -1,164 +1,172 @@
-Lavet med Claude Code. Startede med en stor model til at genkende alt alle skin patterns, men virkede ikke efter hensigten. Så lavet om til en model som kan genkendte skin type og re route billed til en specialist i bestemte skins. Eksempelvis, hvis der kommer et billed ind af en nomad kniv, så findes der først ud af det er en nomad, og billedet videre sendes til nomad specialist.
+Made with Claude Code. It started as one big model meant to recognise every skin pattern, but it didn't work as intended. So it was changed into a model that recognises the skin type and reroutes the image to a specialist for that specific skin. For example, if an image of a Nomad Knife comes in, it first works out that it is a Nomad, and the image is then sent on to the Nomad specialist.
 
-Ai forklaring af produktet.
+AI explanation of the product:
 # chseed – Case Hardened Pattern Finder (CS2)
 
-Upload et CS2-screenshot (`.jpg`/`.png`) af et **hvilket som helst Case Hardened-skin**. En
-**router** genkender, hvilket af de 22 skins det er (AK-47, Five-SeveN, MAC-10, Hydra Gloves og 18
-knive), og sender billedet videre til en **specialist**: en model, der kun er trænet på det skins
-seeds. Specialisten svarer med de **3 mest sandsynlige pattern seeds**, deres relative sikkerhed og
-referencebilleder, så du selv kan sammenligne. Kender du skinnet, kan du vælge specialisten direkte
-og springe routeren over. Hjemmesiden er på engelsk. Den oprindelige specifikation (kun AK-47)
-står i [SPEC.md](SPEC.md).
+Upload a CS2 screenshot (`.jpg`/`.png`) of **any Case Hardened skin**. A **router** recognises
+which of the 22 skins it is (AK-47, Five-SeveN, MAC-10, Hydra Gloves and 18 knives) and passes the
+image on to a **specialist**: a model trained only on that skin's seeds. The specialist answers
+with the **3 most likely pattern seeds**, their relative confidence and reference images, so you
+can compare for yourself. If you already know the skin, you can pick its specialist directly and
+skip the router. The original specification (AK-47 only) is in [SPEC.md](SPEC.md).
 
 ```
 upload ─┬─ Model: Auto ──→ crop (Grounding DINO "a weapon.") → router (DINOv2-B, 22 skins) ─┐
         └─ Model: <skin> specialist ──────────────────────────────────────────────────────┤
                                                                                            ▼
-        crop med skinnets egen prompt ("a rifle.", "a knife.", "a glove." …; kan justeres i UI'et)
-        → specialist (DINOv2-S + sub-center ArcFace, 1 klasse pr. seed) → top-3 seeds + kalibreret sikkerhed
+        crop with the skin's own prompt ("a rifle.", "a knife.", "a glove." …; adjustable in the UI)
+        → specialist (DINOv2-S + sub-center ArcFace, 1 class per seed) → top-3 seeds + calibrated confidence
 ```
 
-Hvorfor router + specialister? En samlet model over alle 22 022 (skin, seed)-klasser ramte godt på
-syntetiske billeder, men ikke på rigtige screenshots: skin-genkendelsen var det svage led, og
-AK-47-delen blev ringere end den oprindelige AK-47-model. Nu er de to opgaver delt: routeren har
-en stor, næsten frossen backbone (den generaliserer bedst til rigtige billeder), og hver specialist
-kan blive så god som muligt på ét skin. AK-47-specialisten er præcis den oprindelige AK-47-model.
+Why router + specialists? A single model over all 22,022 (skin, seed) classes did well on synthetic
+images but not on real screenshots: recognising the skin was the weak link, and the AK-47 part got
+worse than the original AK-47 model. Now the two tasks are split: the router has a large, almost
+frozen backbone (which generalises best to real images), and each specialist can get as good as
+possible on one skin. The AK-47 specialist is exactly the original AK-47 model.
 
-Alle modeller trænes udelukkende på **syntetiske queries**, der genereres fra ét referencebillede pr.
-(skin, seed, view): pseudo-3D first-person-renders (kassemodel for våben, skrå plade for knive og
-handsker), inspect-views og tætte del-crops med stickers, StatTrak, hænder, HUD, belysning og
-kompression. Real-screenshots bruges kun til evaluering.
+All models are trained only on **synthetic queries**, generated from one reference image per
+(skin, seed, view): pseudo-3D first-person renders (a box model for guns, a tilted plate for knives
+and gloves), inspect views and close part crops, with stickers, StatTrak, hands, HUD, lighting and
+compression. Real screenshots are used only for evaluation.
 
 ### Skins
 
-Alle Case Hardened-skins i CS2, som [dispattern](https://dispattern.com) har renders af (22 af 24).
-M9 Bayonet og Shadow Daggers findes ikke der og er derfor ikke med. Kataloget står i
-[configs/items.yaml](configs/items.yaml) – rækkefølgen er routerens klasse-indeks, så nye skins tilføjes til
-sidst (og routeren trænes igen). Her står også hver slags genstands detektor-prompt (`detect_prompt`).
+All Case Hardened skins in CS2. Renders come from [dispattern](https://dispattern.com). The catalog
+is in [configs/items.yaml](configs/items.yaml). The order is the router's class index, so new skins
+are added at the end (and the router is retrained). The file also holds each item kind's detector
+prompt (`detect_prompt`). M9 Bayonet and Shadow Daggers have been downloaded and are being added
+as skins 23 and 24.
 
-| Kind | Skins | First-person i generatoren | Referencer |
+| Kind | Skins | First-person in the generator | References |
 |---|---|---|---|
-| rifle/pistol/smg | AK-47, Five-SeveN, MAC-10 | kassemodel (AK-47: håndlavede dele; øvrige: automatisk ud fra målt Top-geometri) | Front, Back, Top |
-| knife | Bayonet, Bowie, Butterfly, Classic, Falchion, Flip, Gut, Huntsman, Karambit, Kukri, Navaja, Nomad, Paracord, Skeleton, Stiletto, Survival, Talon, Ursus | skrå plade (Front eller Back) | Front, Back (Top bruges sjældent i træning) |
-| gloves | Hydra Gloves | skrå plade + dækkende våben | Front (håndrygge), Back (håndflader) |
+| rifle/pistol/smg | AK-47, Five-SeveN, MAC-10 | box model (AK-47: hand-made parts; others: automatic from measured Top geometry) | Front, Back, Top |
+| knife | Bayonet, Bowie, Butterfly, Classic, Falchion, Flip, Gut, Huntsman, Karambit, Kukri, Navaja, Nomad, Paracord, Skeleton, Stiletto, Survival, Talon, Ursus | tilted plate (Front or Back) | Front, Back (Top is rarely used in training) |
+| gloves | Hydra Gloves | tilted plate + covering weapon | Front (backs of the hands), Back (palms) |
 
 ## Installation
 
-Kræver **Python 3.11**.
+Requires **Python 3.11**.
 
 ```bash
 uv venv --python 3.11 .venv
-# 1) PyTorch – vælg variant til din maskine:
+# 1) PyTorch – pick the variant for your machine:
 #    CPU:     uv pip install --python .venv/Scripts/python.exe --index-url https://download.pytorch.org/whl/cpu torch torchvision
 #    NVIDIA:  uv pip install --python .venv/Scripts/python.exe --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 #    AMD RX 9070 XT (Windows, ROCm):
 uv pip install --python .venv/Scripts/python.exe --index-url https://repo.amd.com/rocm/whl-multi-arch/ \
     --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match \
     "torch[device-gfx1201]==2.12.0+rocm7.14.1" "torchvision[device-gfx1201]==0.27.0+rocm7.14.1"
-# 2) Resten
+# 2) Everything else
 uv pip install --python .venv/Scripts/python.exe -e ".[serve,train,dev]"
 ```
 
-(Linux/macOS: brug `.venv/bin/python` i stedet for `.venv/Scripts/python.exe`.)
+(Linux/macOS: use `.venv/bin/python` instead of `.venv/Scripts/python.exe`.)
 
-**AMD/ROCm under Windows:** koden vælger automatisk GPU'en med mest hukommelse (ellers vælges den
-integrerede Radeon-GPU, som crasher) og slår MIOpen og fused attention fra, da de fejler på gfx1201
-med ROCm 7.14. Der findes ingen flash-attention, så brug træningsprofilen `low` (se nedenfor).
+**AMD/ROCm on Windows:** the code automatically picks the GPU with the most memory (otherwise the
+integrated Radeon GPU is chosen, and it crashes) and disables MIOpen and fused attention, which
+fail on gfx1201 with ROCm 7.14. There is no flash attention, so use the `low` training profile
+(see below).
 
-Træningsdata skal ligge i `Learning data/<Skin>_Case_Hardened/{Front,Back,Top}/seed_<N>.webp`
-og hentes med `python "Learning data/Data_scraper.py"` (ca. 65 000 billeder, 4,7 GB; kan genoptages,
-`--only Karambit` henter ét skin). Mappen er read-only for koden og er ikke i git.
+Training data must be in `Learning data/<Skin>_Case_Hardened/{Front,Back,Top}/seed_<N>.webp` and
+is downloaded with `python "Learning data/Data_scraper.py"` (about 70,000 images, ~5 GB; it can
+resume, and `--only Karambit` downloads a single skin). The code treats the folder as read-only,
+and it is not in git.
 
-**Diskplads:** `artifacts/refs/` fylder ca. 32 GB, fordi preprocessing skriver ukomprimerede
-memmap-stakke til generatoren (31 GB). Inferens og web bruger kun visningskopierne og maskerne (< 1 GB).
+**Disk space:** `artifacts/refs/` takes about 35 GB, because preprocessing writes uncompressed
+memmap stacks for the generator. Inference and the web app only use the display copies and the
+masks (< 1 GB).
 
-## Kør programmet
+## Running the program
 
-Kræver en trænet router (`artifacts/router/router.pt`) og mindst én specialist
-(`artifacts/specialists/<skin>/`). Kør fra repo-roden:
+Requires a trained router (`artifacts/router/router.pt`) and at least one specialist
+(`artifacts/specialists/<skin>/`). Run from the repo root:
 
 ```powershell
-.venv\Scripts\chseed-serve.exe                    # hjemmesiden → http://127.0.0.1:8000
-.venv\Scripts\chseed-serve.exe --host 0.0.0.0     # også tilgængelig fra andre enheder på netværket
+.venv\Scripts\chseed-serve.exe                    # website → http://127.0.0.1:8000
+.venv\Scripts\chseed-serve.exe --host 0.0.0.0     # also reachable from other devices on the network
 ```
 
-Upload et screenshot, og vælg **Model** øverst: *Auto* (routeren finder skinnet) eller en bestemt
-specialist. Første analyse efter start tager nogle sekunder, mens modellerne varmes op. Serveren
-ser kun de specialister, der var færdige, da den startede, så genstart den, når nye er trænet.
+Upload a screenshot and choose a **Model** at the top: *Auto* (the router finds the skin) or a
+specific specialist. The first analysis after startup takes a few seconds while the models warm
+up. The server only sees the specialists that were finished when it started, so restart it after
+training new ones.
 
-Ét billede fra terminalen (uden hjemmesiden):
+A single image from the terminal (without the website):
 
 ```powershell
 .venv\Scripts\chseed-predict.exe --image "screenshot.jpg"                   # Auto
-.venv\Scripts\chseed-predict.exe --image "screenshot.jpg" --item karambit   # bestemt specialist
+.venv\Scripts\chseed-predict.exe --image "screenshot.jpg" --item karambit   # specific specialist
 ```
 
-Mangler der specialister, trænes de med `python scripts/train_specialists.py` (se næste afsnit).
+If specialists are missing, train them with `python scripts/train_specialists.py` (see the next
+section).
 
-## Hele flowet
+## The full workflow
 
-| Fase | Kommando | Output |
+| Phase | Command | Output |
 |---|---|---|
-| 0 – data-audit | `chseed-audit [--items karambit ...]` | `artifacts/audit/<skin>/report.md`, masker, kontaktark; `artifacts/audit/summary.md` |
-| 0 – del-annotering (kun AK-47) | `python scripts/draft_parts.py` | `configs/parts.yaml` (øvrige skins får automatiske dele) |
-| 1 – preprocessing | `chseed-preprocess [--items ...]` | `artifacts/refs/<skin>/` (memmap-stakke, masker, `parts.yaml`, visningskopier) |
-| 1 – kontrol af dele | `python scripts/draw_parts_overlay.py [--items ...]` | `artifacts/audit/<skin>/parts_overlay_*.png` |
-| 2 – generator (visuel kontrol) | `python scripts/dump_augment_grid.py --n 64 --mode all\|first_person\|inspect\|part_crop [--items ...]` | `artifacts/augment/` |
+| 0 – data audit | `chseed-audit [--items karambit ...]` | `artifacts/audit/<skin>/report.md`, masks, contact sheets; `artifacts/audit/summary.md` |
+| 0 – part annotation (AK-47 only) | `python scripts/draft_parts.py` | `configs/parts.yaml` (other skins get automatic parts) |
+| 1 – preprocessing | `chseed-preprocess [--items ...]` | `artifacts/refs/<skin>/` (memmap stacks, masks, `parts.yaml`, display copies) |
+| 1 – part check | `python scripts/draw_parts_overlay.py [--items ...]` | `artifacts/audit/<skin>/parts_overlay_*.png` |
+| 2 – generator (visual check) | `python scripts/dump_augment_grid.py --n 64 --mode all\|first_person\|inspect\|part_crop [--items ...]` | `artifacts/augment/` |
 | 3a – zero-shot baseline | `chseed-eval --baseline --item ak-47 --profile low` | `artifacts/eval/baseline_ak-47.json` |
-| 3b – router | `chseed-train-router` | `artifacts/router/router.pt`, `meta.json` (ca. 30 min) |
-| 3c – én specialist | `chseed-train --profile low --item nomad-knife` | `artifacts/runs/<tid>_<skin>/`, `artifacts/specialists/<skin>/best.pt` |
-| 3c – alle specialister | `python scripts/train_specialists.py [--items ...] [--eval]` | træner + kalibrerer alle manglende, én ad gangen (ca. 50 min pr. skin) |
-| 3 – kurver | `python scripts/plot_training.py artifacts/runs/<run>` | `<run>/curves.png` |
-| 6 – kalibrering | `chseed-build-index --item nomad-knife` · `--all` | `artifacts/specialists/<skin>/index.json` |
-| 5 – evaluering | `chseed-eval --pipeline` · `chseed-eval --item nomad-knife` · `chseed-eval --ablations --item ak-47` | `artifacts/eval/pipeline.md/.json`, `specialist_<skin>.json`, `summary.md` |
-| 6 – debug | `chseed-predict --image <sti> [--item karambit]` | skin + top-3 i terminalen |
+| 3b – router | `chseed-train-router` | `artifacts/router/router.pt`, `meta.json` (about 30 min) |
+| 3c – one specialist | `chseed-train --profile low --item nomad-knife` | `artifacts/runs/<time>_<skin>/`, `artifacts/specialists/<skin>/best.pt` |
+| 3c – all specialists | `python scripts/train_specialists.py [--items ...] [--eval]` | trains + calibrates every missing one, one at a time (about 50 min per skin) |
+| 3 – curves | `python scripts/plot_training.py artifacts/runs/<run>` | `<run>/curves.png` |
+| 6 – calibration | `chseed-build-index --item nomad-knife` · `--all` | `artifacts/specialists/<skin>/index.json` |
+| 5 – evaluation | `chseed-eval --pipeline` · `chseed-eval --item nomad-knife` · `chseed-eval --ablations --item ak-47` | `artifacts/eval/pipeline.md/.json`, `specialist_<skin>.json`, `summary.md` |
+| 6 – debug | `chseed-predict --image <path> [--item karambit]` | skin + top-3 in the terminal |
 | 7/8 – web | `chseed-serve` → http://127.0.0.1:8000 | |
 
-Alle kommandoer tager `--config configs/default.yaml` (standard). `--profile low` bruger
-lav-ressource-profilen (ViT-S, 336 px, P=32 × K=2), som er den, der er trænet på RX 9070 XT.
-Relative stier i config fortolkes fra repo-roden, så kommandoerne virker fra enhver mappe.
+Every command takes `--config configs/default.yaml` (the default). `--profile low` uses the
+low-resource profile (ViT-S, 336 px, P=32 × K=2), which is the one trained on the RX 9070 XT.
+Relative paths in the config are resolved from the repo root, so the commands work from any folder.
 
-**Specialisternes startpunkt:** nye specialister starter fra den samlede 22-skins-model
-(`specialist.init` = `artifacts/ckpt/multi_22skins.pt`), som allerede har klassevægte for alle
-skins (top-3 | skin ≈ 0,87), og fintunes derefter kun på ét skin. Med `--no-init` trænes fra
-DINOv2; klasser, som init-modellen ikke kender, initialiseres ved *imprinting* (gennemsnitlig
-embedding af 2 syntetiske samples pr. klasse, `artifacts/imprint/`).
+**Where specialists start:** new specialists start from the combined 22-skin model
+(`specialist.init` = `artifacts/ckpt/multi_22skins.pt`), which already has class weights for every
+skin (top-3 given the skin ≈ 0.87), and are then fine-tuned on one skin only. With `--no-init` they
+train from DINOv2. Classes the init model doesn't know are initialised by *imprinting* (the mean
+embedding of 2 synthetic samples per class, `artifacts/imprint/`).
 
-**AK-47-specialisten** er den oprindelige AK-47-model, importeret uden ny træning:
-`chseed-train --item ak-47 --import-ckpt artifacts/ckpt/best_ak47.pt` og derefter
+**The AK-47 specialist** is the original AK-47 model, imported without further training:
+`chseed-train --item ak-47 --import-ckpt artifacts/ckpt/best_ak47.pt` followed by
 `chseed-build-index --item ak-47`.
 
-Ablationen *uden first_person-tilstand* kræver et ekstra run:
+The *without first_person mode* ablation needs an extra run:
 `chseed-train --profile low --item ak-47 --no-init --no-first-person --stop-at 5000 --name noFP`.
 
-## Web-appen
+## The web app
 
 ```bash
 chseed-serve --host 0.0.0.0 --port 8000
 ```
 
-- Upload via drag-and-drop, filvælger eller indsæt (Ctrl+V). Kun `.jpg`, `.jpeg` og `.png`,
-  maks 15 MB og 50 megapixel, korteste side ≥ 64 px. Alle opløsninger og formater er OK.
-- **Model** øverst: *Auto* lader routeren vælge specialisten. Vælg en specialist (fx *Nomad Knife
-  specialist*) før eller efter upload for at springe routeren over; billedet analyseres så igen.
-  Skins uden trænet specialist står som *not trained yet* og kan ikke vælges.
-- Billedet analyseres straks. Over resultaterne vises det genkendte skin og routerens sikkerhed
-  (eller den valgte specialist).
-- Rammen viser det område, der blev analyseret. Træk den tættere om skinnet og tryk **Analyse again**.
-- Hvert resultatkort viser seed, relativ sikkerhed og skinnets referencer (våben: Front/Back/Top,
-  knive og handsker: Front/Back). Klik for stor visning.
-- Et gult banner vises, når resultatet er usikkert (også når skinnet er usikkert).
+- Upload by drag and drop, file picker or paste (Ctrl+V). Only `.jpg`, `.jpeg` and `.png`,
+  max 15 MB and 50 megapixels, shortest side ≥ 64 px. Any resolution and aspect ratio works.
+- **Model** at the top: *Auto* lets the router choose the specialist. Pick a specialist (e.g.
+  *Nomad Knife specialist*) before or after uploading to skip the router; the image is then
+  analysed again. Skins without a trained specialist are shown as *not trained yet* and can't be
+  selected.
+- The image is analysed right away. Above the results you see the recognised skin and the router's
+  confidence (or the chosen specialist).
+- The frame shows the area that was analysed. Drag it tighter around the skin and press
+  **Analyse again**.
+- Each result card shows the seed, the relative confidence and the skin's references (guns:
+  Front/Back/Top, knives and gloves: Front/Back). Click for a large view.
+- A yellow banner appears when the result is uncertain (also when the skin itself is uncertain).
 
-API (fejlbeskeder på engelsk som `{"error": "..."}`):
+API (errors as `{"error": "..."}`):
 
-- `GET /api/health` → `{"status", "model" (router-hash), "specialists", "device"}`
-- `GET /api/items` → `[{"id", "name", "kind", "views", "available"}]` (`available` = trænet specialist)
-- `POST /api/predict` – multipart `file` + valgfri `crop` som JSON `{"x","y","w","h"}` i originale
-  pixels + valgfri `item` (skin-id: brug den specialist direkte; 400, hvis den ikke er trænet). Svar:
-  `item` (`id`, `name`, `probability` – routerens, `null` når skinnet er valgt), `item_forced`,
-  `item_candidates` (routerens top-3), `specialist`, `specialist_available`, `results` (top-3 seeds;
-  tom, hvis skinnet ingen specialist har), `crop_used`, `auto_crop`, `low_confidence`, `timing_ms`.
+- `GET /api/health` → `{"status", "model" (router hash), "specialists", "device"}`
+- `GET /api/items` → `[{"id", "name", "kind", "views", "available"}]` (`available` = trained specialist)
+- `POST /api/predict` – multipart `file` + optional `crop` as JSON `{"x","y","w","h"}` in original
+  pixels + optional `item` (skin id: use that specialist directly; 400 if it isn't trained).
+  Response: `item` (`id`, `name`, `probability` – the router's, `null` when the skin was chosen),
+  `item_forced`, `item_candidates` (the router's top-3), `specialist`, `specialist_available`,
+  `results` (top-3 seeds; empty if the skin has no specialist), `crop_used`, `auto_crop`,
+  `low_confidence`, `timing_ms`.
 - `GET /api/reference/{item}/{front|back|top}/{seed}` → WebP.
 
 ## Docker (CPU)
@@ -167,21 +175,21 @@ API (fejlbeskeder på engelsk som `{"error": "..."}`):
 docker compose up --build      # http://localhost:8000
 ```
 
-Imaget indeholder kun koden og detektorens vægte. `artifacts/router/`, `artifacts/specialists/` og
-`artifacts/refs/` mountes read-only (se `docker-compose.yml`), så de skal være bygget lokalt først.
-Træningsdata er ikke med i imaget.
+The image contains only the code and the detector weights. `artifacts/router/`,
+`artifacts/specialists/` and `artifacts/refs/` are mounted read-only (see `docker-compose.yml`), so
+they have to be built locally first. Training data is not included in the image.
 
-## Flere testdata
+## More test data
 
-- **Real-test-screenshots med kendt skin og seed:** læg dem i `data/real_test/images/`, og tilføj en
-  linje (med skin-id) i `data/real_test/labels.csv`. Se [data/README.md](data/README.md). Der er
-  indtil videre kun 2 AK-47-billeder – screenshots af knive, handsker og pistoler mangler. Målet er 50–200 billeder med
-  blandet first-person/inspect, med og uden stickers. De må aldrig bruges til træning eller valg af
-  checkpoint.
-- **Baggrunde:** CS2-map-screenshots uden våben i `data/backgrounds/`.
-- **Stickers:** PNG med alpha i `data/stickers/`.
+- **Real test screenshots with a known skin and seed:** put them in `data/real_test/images/` and add
+  a line (with the skin id) to `data/real_test/labels.csv`. See [data/README.md](data/README.md).
+  So far there are only 2 AK-47 images – screenshots of knives, gloves and pistols are missing. The
+  goal is 50–200 images with mixed first-person/inspect, with and without stickers. They must never
+  be used for training or for choosing a checkpoint.
+- **Backgrounds:** CS2 map screenshots without weapons in `data/backgrounds/`.
+- **Stickers:** PNG with alpha in `data/stickers/`.
 
-Begge dele er valgfrie. Er mapperne tomme, bruges procedurale baggrunde og stickers.
+Both are optional. If the folders are empty, procedural backgrounds and stickers are used.
 
 ## Tests
 
@@ -189,56 +197,57 @@ Begge dele er valgfrie. Er mapperne tomme, bruges procedurale baggrunde og stick
 pytest
 ```
 
-Nogle tests springes over, hvis `artifacts/refs/` ikke er bygget (kør `chseed-audit` og
-`chseed-preprocess` først).
+Some tests are skipped if `artifacts/refs/` hasn't been built (run `chseed-audit` and
+`chseed-preprocess` first).
 
-## Resultater
+## Results
 
-Syntetisk val: hver 4. seed × 3 tilstande × 22 skins = 16 566 billeder (aldrig brugt til træning).
-Real test: 2 AK-47-screenshots (seed 555 med sticker, seed 661 med HUD/StatTrak/handske).
+Synthetic val: every 4th seed × 3 modes × 22 skins = 16,566 images (never used for training).
+Real test: 2 AK-47 screenshots (seed 555 with a sticker, seed 661 with HUD/StatTrak/glove).
 
-**Router** (DINOv2-B, 6000 iterationer, ca. 30 min):
+**Router** (DINOv2-B, 6000 iterations, about 30 min):
 
-| Syntetisk val | Skin rigtigt |
+| Synthetic val | Correct skin |
 |---|---|
-| Alle | **0,968** |
-| First-person / inspect / del-crop | 0,996 / 0,948 / 0,961 |
-| Real test | **2/2** (p = 0,97 og 0,99 for AK-47) |
+| All | **0.968** |
+| First-person / inspect / part crop | 0.996 / 0.948 / 0.961 |
+| Real test | **2/2** (p = 0.97 and 0.99 for AK-47) |
 
-Den samlede 22-skins-model ramte 0,961 syntetisk, men kun 1 af de 2 rigtige billeder (Five-SeveN
-62 % mod AK-47 35 % på seed 555), også efter detektor-rettelsen.
+The combined 22-skin model scored 0.961 on synthetic val, but got only 1 of the 2 real images right
+(Five-SeveN 62 % vs. AK-47 35 % on seed 555), even after the detector fix.
 
-**AK-47-specialist** (den oprindelige AK-47-model, `artifacts/ckpt/best_ak47.pt`):
+**AK-47 specialist** (the original AK-47 model, `artifacts/ckpt/best_ak47.pt`):
 
 | | Top-1 | Top-3 |
 |---|---|---|
-| Syntetisk val (AK-47) | 0,883 | **0,916** (first-person 1,000 · inspect 0,861 · del-crop 0,888) |
-| Real test, router → specialist | **2/2** | **2/2** (begge seeds som #1) |
+| Synthetic val (AK-47) | 0.883 | **0.916** (first-person 1.000 · inspect 0.861 · part crop 0.888) |
+| Real test, router → specialist | **2/2** | **2/2** (both seeds at #1) |
 
-Til sammenligning: den samlede model gav top-3 0,834 på AK-47's syntetiske val.
+For comparison, the combined model reached top-3 0.834 on the AK-47 synthetic val.
 
-**De øvrige 21 specialister** trænes med `python scripts/train_specialists.py` (ca. 50 min pr.
-skin). De starter fra den samlede model, som allerede ligger på top-3 ≈ 0,87 pr. skin. Tallene for
-hele programmet skrives til `artifacts/eval/pipeline.md` med `chseed-eval --pipeline`.
+**The other specialists** are trained with `python scripts/train_specialists.py` (about 50 min per
+skin). They start from the combined model, which is already at top-3 ≈ 0.87 per skin. Numbers for
+the whole program are written to `artifacts/eval/pipeline.md` by `chseed-eval --pipeline`.
 
-Der findes endnu ingen rigtige screenshots af knive, handsker eller pistoler, så routeren og de nye
-specialister er kun målt på syntetiske billeder for de skins. Se "Flere testdata".
+There are no real screenshots of knives, gloves or pistols yet, so the router and the new
+specialists have only been measured on synthetic images for those skins. See "More test data".
 
-## Vigtigt at vide
+## Good to know
 
-- **Siden i first-person:** højrehåndet first-person viser våbnets venstre side, hvilket svarer til
-  **Front**-referencen (antaget ens for Five-SeveN og MAC-10; knive og handsker trænes med begge sider). Top-strimlens øverste kant støder op til Back, den nederste til Front (målt i
-  Fase 0). Sticker og StatTrak sidder in-game på Front-siden.
-- **Detektor-prompts:** brug én frase pr. prompt. Med `"a gun. a knife. a glove."` fandt Grounding
-  DINO intet på de rigtige screenshots, og uden crop falder real top-3 fra 2/2 til 0/2.
-- **Re-ranking:** virker på syntetiske queries, men ikke på rigtige screenshots, fordi domænegabet
-  mellem de flade renders og in-game-grafikken er for stort. Den er derfor slået fra
-  (`retrieval.rerank.enabled`) og indgår ikke i router/specialist-pipelinen (modulet findes stadig
-  til ablationerne). Flip-TTA forbedrede heller ikke top-3 og er også slået fra.
-  Se `artifacts/eval/summary.md`.
-- **Hukommelse under træning:** hver DataLoader-worker bruger ca. 3 GB (commit). Kør kun én
-  træning ad gangen; `scripts/train_specialists.py` gør det automatisk.
-- **CPU-hastighed:** ROCm-builden af PyTorch har en langsom CPU-del (ingen MKL). Brug den officielle
-  CPU-build, som Docker-imaget gør, hvis appen skal køre uden GPU.
-- **Sikkerheden er relativ:** procenterne fordeler sig mellem de bedste kandidater og er ikke en
-  absolut sandsynlighed for, at svaret er rigtigt.
+- **The side shown in first-person:** right-handed first-person shows the weapon's left side, which
+  matches the **Front** reference (assumed to be the same for Five-SeveN and MAC-10; knives and
+  gloves are trained with both sides). The top edge of the Top strip borders Back, the bottom edge
+  borders Front (measured in Phase 0). Stickers and StatTrak sit on the Front side in game.
+- **Detector prompts:** use one phrase per prompt. With `"a gun. a knife. a glove."` Grounding DINO
+  found nothing on the real screenshots, and without a crop real top-3 drops from 2/2 to 0/2.
+- **Re-ranking:** works on synthetic queries but not on real screenshots, because the domain gap
+  between the flat renders and the in-game graphics is too large. It is therefore turned off
+  (`retrieval.rerank.enabled`) and is not part of the router/specialist pipeline (the module still
+  exists for the ablations). Flip TTA didn't improve top-3 either and is also turned off.
+  See `artifacts/eval/summary.md`.
+- **Memory during training:** each DataLoader worker uses about 3 GB (commit). Run only one
+  training at a time; `scripts/train_specialists.py` does this automatically.
+- **CPU speed:** the ROCm build of PyTorch has a slow CPU path (no MKL). Use the official CPU build,
+  as the Docker image does, if the app has to run without a GPU.
+- **Confidence is relative:** the percentages are split between the top candidates and are not an
+  absolute probability that the answer is correct.
