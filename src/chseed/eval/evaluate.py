@@ -1,9 +1,12 @@
-"""Evaluering på syntetisk val og real test (alle skins).
+"""Evaluering på syntetisk val og real test.
 
-    chseed-eval --ckpt artifacts/ckpt/best.pt --set synthetic|real|both [--no-tta] [--no-detector]
-    chseed-eval --baseline [--profile low]          # Fase 3a: zero-shot DINOv2
+    chseed-eval --pipeline                          # router + alle trænede specialister (hele programmet)
+    chseed-eval --item karambit [--set both]        # én specialist (artifacts/specialists/<skin>/best.pt)
+    chseed-eval --ckpt <sti> --set synthetic|real|both [--no-tta] [--no-detector]
+    chseed-eval --baseline --item ak-47 [--profile low]   # Fase 3a: zero-shot DINOv2
 
-En klasse er (skin, seed). Pr. query måles:
+En klasse er (skin, seed). Evaluator begrænser val- og testsættet til de skins, checkpointet kender
+(en specialist: ét skin). Real-test-crops laves med skinnets detektor-prompt. Pr. query måles:
   rang      af den korrekte klasse blandt alle klasser (top-1/3/10, MRR)
   item_acc  om skinnet med højeste klassescore er det rigtige
   top3_given_item  top-3 blandt det rigtige skins seeds (= svaret, når skinnet er valgt rigtigt)
@@ -38,7 +41,9 @@ class Evaluator:
         self.use_detector = cfg.detector.enabled if use_detector is None else use_detector
         self.classes = [tuple(c) for c in (classes or catalog_classes(cfg))]
         self.idx = {c: i for i, c in enumerate(self.classes)}
-        self.item_ids = [it.id for it in cfg.items.items]
+        self.item_ids = list(dict.fromkeys(c[0] for c in self.classes))
+        # Én specialist → dens egen detektor-prompt; ellers config'ens (routerens)
+        self.prompt = cfg.items.kind(self.item_ids[0]).detect_prompt if len(self.item_ids) == 1 else None
         ii = {it: k for k, it in enumerate(self.item_ids)}
         self.item_of = torch.tensor([ii[c[0]] for c in self.classes], device=device)
         self._syn = None
@@ -48,7 +53,7 @@ class Evaluator:
     def synthetic(self) -> tuple[list[Path], np.ndarray, list[str], list[str]]:
         """(stier, labels, tilstande, skins) for det syntetiske val-sæt."""
         if self._syn is None:
-            rows = read_index(build_synthetic_val(self.cfg))
+            rows = [r for r in read_index(build_synthetic_val(self.cfg)) if (r["item"], r["seed"]) in self.idx]
             self._syn = ([r["path"] for r in rows], np.array([self.idx[(r["item"], r["seed"])] for r in rows]),
                          [r["mode"] for r in rows], [r["item"] for r in rows])
         return self._syn
@@ -57,7 +62,7 @@ class Evaluator:
         if self._real is None:
             rt = self.cfg.resolve(self.cfg.data.real_test_dir)
             with open(rt / "labels.csv", newline="", encoding="utf-8") as f:
-                rows = list(csv.DictReader(f))
+                rows = [r for r in csv.DictReader(f) if ((r.get("item") or "ak-47"), int(r["seed"])) in self.idx]
             det = None
             if self.use_detector:
                 from chseed.retrieval.detect import WeaponDetector
@@ -66,14 +71,14 @@ class Evaluator:
             imgs, labels, meta = [], [], []
             for r in rows:
                 r["item"] = r.get("item") or "ak-47"
-                crop, info = query_crop(load_rgb(rt / "images" / r["filename"]), det)
+                crop, info = query_crop(load_rgb(rt / "images" / r["filename"]), det, prompt=self.prompt)
                 imgs.append(letterbox(crop, self.cfg.model.input_size))
                 labels.append(self.idx[(r["item"], int(r["seed"]))])
                 meta.append({**r, **info})
             del det
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()
-            self._real = (np.stack(imgs), np.array(labels), meta)
+            self._real = (np.stack(imgs) if imgs else np.zeros((0, 1, 1, 3), np.uint8), np.array(labels, int), meta)
         return self._real
 
     # --------------------------------------------------------------- scoring
@@ -120,7 +125,7 @@ class Evaluator:
             res["synthetic"] = grouped_multi(o["rank"], o["item_ok"], o["rank_in_item"], modes)
             res["synthetic_by_item"] = grouped_multi(o["rank"], o["item_ok"], o["rank_in_item"], items)
             res["synthetic_by_item"].pop("all")
-        if "real" in sets:
+        if "real" in sets and len(self.real()[1]):
             imgs, y, meta = self.real()
             o = self.score_stream(score_fn, (imgs[i:i + 64] for i in range(0, len(imgs), 64)), y, tta)
             res["real"] = grouped_multi(o["rank"], o["item_ok"], o["rank_in_item"], [m["mode"] for m in meta])
@@ -139,7 +144,7 @@ class Evaluator:
         cfg = self.cfg
         model = Embedder(cfg.model.backbone, cfg.model.embed_dim, cfg.model.input_size, pretrained=True).to(self.device).eval()
         feat = lambda x: F.normalize(model.features(x).float(), dim=1)  # noqa: E731
-        rows = read_index(build_imprint_set(cfg))
+        rows = [r for r in read_index(build_imprint_set(cfg)) if (r["item"], r["seed"]) in self.idx]
         rows.sort(key=lambda r: (self.idx[(r["item"], r["seed"])], r["file"]))
         n_per = len(rows) // len(self.classes)
         g = []
@@ -171,6 +176,8 @@ def main() -> None:
     ap.add_argument("--config", default="configs/default.yaml")
     ap.add_argument("--profile", default=None)
     ap.add_argument("--ckpt", default=None)
+    ap.add_argument("--item", default=None, help="evaluer specialisten for dette skin")
+    ap.add_argument("--pipeline", action="store_true", help="router + alle trænede specialister")
     ap.add_argument("--baseline", action="store_true")
     ap.add_argument("--set", default="both", choices=["synthetic", "real", "both"])
     ap.add_argument("--no-tta", action="store_true")
@@ -180,10 +187,18 @@ def main() -> None:
     ap.add_argument("--n-screens", type=int, default=150)
     ap.add_argument("--rerank-n", type=int, default=30, help="syntetiske queries pr. tilstand til re-rank-ablation")
     args = ap.parse_args()
+    if args.pipeline:
+        from chseed.eval.pipeline import run_pipeline_eval
+        run_pipeline_eval(load_config(args.config, args.profile or "low"), use_detector=not args.no_detector)
+        return
+    if args.item and not args.ckpt and not args.baseline:
+        args.ckpt = str(load_config(args.config).specialist_dir(args.item) / "best.pt")
     if args.ablations:
         from chseed.eval.ablations import run_ablations
         cfg = load_config(args.config)
-        p = run_ablations(cfg, Path(args.ckpt or cfg.artifacts / "ckpt" / "best.pt"), args.n_screens, args.rerank_n)
+        if not args.ckpt:
+            ap.error("--ablations kræver --item eller --ckpt")
+        p = run_ablations(cfg, Path(args.ckpt), args.n_screens, args.rerank_n)
         print(p.read_text(encoding="utf-8"))
         return
     from chseed.model.embedder import pick_device
@@ -192,17 +207,19 @@ def main() -> None:
     tta = not args.no_tta
     if args.baseline:
         cfg = load_config(args.config, args.profile)
-        res = Evaluator(cfg, device, use_detector=not args.no_detector).evaluate_baseline(sets, tta)
-        name = args.out or "baseline"
+        classes = [c for c in catalog_classes(cfg) if args.item is None or c[0] == args.item]
+        res = Evaluator(cfg, device, use_detector=not args.no_detector, classes=classes).evaluate_baseline(sets, tta)
+        name = args.out or ("baseline" + (f"_{args.item}" if args.item else ""))
     else:
         if not args.ckpt:
-            ap.error("--ckpt eller --baseline kræves")
+            ap.error("--item, --ckpt, --pipeline eller --baseline kræves")
         from chseed.model.train import load_model
         model, head, cfg, classes = load_model(args.ckpt, device)
         tta = (not args.no_tta) and cfg.retrieval.tta_flip
         res = Evaluator(cfg, device, use_detector=not args.no_detector, classes=classes).evaluate_finetuned(
             model, head, sets, tta)
-        name = args.out or "finetuned"
+        items = sorted({c[0] for c in classes})
+        name = args.out or ("specialist_" + items[0] if len(items) == 1 else "finetuned")
     res["settings"] = {"tta": tta, "detector": not args.no_detector, "input_size": cfg.model.input_size,
                        "profile": cfg.profile, "ckpt": args.ckpt}
     out = cfg.artifacts / "eval"
