@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "chseed"
 version = "0.1.0"
-description = "Genkendelse af pattern seed for CS2 AK-47 | Case Hardened ud fra screenshots"
+description = "Genkendelse af skin og pattern seed for CS2 Case Hardened ud fra screenshots"
 requires-python = ">=3.11,<3.12"
 # torch/torchvision installeres separat med den rigtige variant (CPU, CUDA eller ROCm) – se README.
 dependencies = [
@@ -30,6 +30,7 @@ dev = ["pytest>=8", "httpx>=0.27"]
 chseed-audit = "chseed.data.audit:main"
 chseed-preprocess = "chseed.data.preprocess:main"
 chseed-train = "chseed.model.train:main"
+chseed-train-router = "chseed.model.router:main"
 chseed-eval = "chseed.eval.evaluate:main"
 chseed-build-index = "chseed.retrieval.index:main"
 chseed-predict = "chseed.retrieval.predict:main"
