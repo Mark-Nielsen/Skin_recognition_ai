@@ -1,3 +1,6 @@
+Lavet med Claude Code. Startede med en stor model til at genkende alt alle skin patterns, men virkede ikke efter hensigten. Så lavet om til en model som kan genkendte skin type og re route billed til en specialist i bestemte skins. Eksempelvis, hvis der kommer et billed ind af en nomad kniv, så findes der først ud af det er en nomad, og billedet videre sendes til nomad specialist.
+
+Ai forklaring af produktet.
 # chseed – Case Hardened Pattern Finder (CS2)
 
 Upload et CS2-screenshot (`.jpg`/`.png`) af et **hvilket som helst Case Hardened-skin**. En
