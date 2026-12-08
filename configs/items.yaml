@@ -1,5 +1,5 @@
 # Katalog over alle Case Hardened-skins, programmet kender.
-# Rækkefølgen bestemmer klasse-indeksene i modellen (klasse = (skin, seed)) – tilføj nye skins til sidst.
+# Rækkefølgen bestemmer routerens klasse-indeks – tilføj nye skins til sidst (og træn routeren igen).
 #   id      bruges i URL'er og API'et
 #   folder  mappe under data.root (hentes med "Learning data/Data_scraper.py")
 #   kind    styrer generatoren (se kinds nedenfor)
@@ -35,6 +35,8 @@ items:
 #   view_probs     view-fordeling i inspect/part_crop (manglende views springes over)
 #   display_views  views, der vises som referencer på hjemmesiden
 #   star           ★ foran navnet (som på Steam-markedet for knive og handsker)
+#   detect_prompt  Grounding DINO-prompt, specialisten beskærer med (én frase – flere fraser
+#                  i samme prompt får detektoren til at fejle på rigtige screenshots)
 kinds:
   rifle: &gun
     first_person: box
@@ -46,8 +48,9 @@ kinds:
     mode_probs: {first_person: 0.5, inspect: 0.3, part_crop: 0.2}
     view_probs: {front: 0.4, back: 0.4, top: 0.2}
     display_views: [front, back, top]
-  pistol: *gun
-  smg: *gun
+    detect_prompt: "a rifle."
+  pistol: {<<: *gun, detect_prompt: "a gun."}
+  smg: {<<: *gun, detect_prompt: "a gun."}
   knife:
     first_person: slab
     alt_side_prob: 0.5
@@ -58,6 +61,7 @@ kinds:
     mode_probs: {first_person: 0.4, inspect: 0.35, part_crop: 0.25}
     view_probs: {front: 0.47, back: 0.47, top: 0.06}
     display_views: [front, back]
+    detect_prompt: "a knife."
   gloves:
     first_person: slab
     alt_side_prob: 0.5
@@ -68,3 +72,4 @@ kinds:
     mode_probs: {first_person: 0.3, inspect: 0.4, part_crop: 0.3}
     view_probs: {front: 0.5, back: 0.5}
     display_views: [front, back]
+    detect_prompt: "a glove."

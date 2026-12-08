@@ -61,7 +61,28 @@ retrieval:
   tta_flip: false            # ablation (Fase 5): forbedrer ikke top-3 (0,931 med vs 0,933 uden)
   # Re-ranking slået fra: β=0 valgt for både LightGlue og LoFTR; virker ikke på real screenshots (Fase 5)
   rerank: {enabled: false, matcher: lightglue, max_kp_query: 2048, max_kp_ref: 1024, cache: precomputed}
-detector: {enabled: true, model: IDEA-Research/grounding-dino-tiny, prompt: "a gun. a knife. a glove.", threshold: 0.25}
+# Routerens prompt. Specialisterne bruger deres egen (detect_prompt pr. kind i items.yaml).
+# Kun én frase: "a gun. a knife. a glove." fandt intet på de rigtige screenshots.
+detector: {enabled: true, model: IDEA-Research/grounding-dino-tiny, prompt: "a weapon.", threshold: 0.25}
+# Skin-routeren (chseed-train-router → artifacts/router/router.pt). Frosne DINOv2-B-features
+# generaliserede bedst fra syntetiske til rigtige billeder; kun de sidste blokke trænes.
+router:
+  backbone: vit_base_patch14_dinov2.lvd142m
+  input_size: 224
+  train_blocks: 4
+  iterations: 6000
+  batch: 64
+  lr_backbone: 1.0e-5
+  lr_head: 1.0e-3
+  weight_decay: 0.05
+  warmup: 300
+  label_smoothing: 0.1
+  val_every: 1000
+  num_workers: 10
+# Specialister (chseed-train --item <skin> → artifacts/specialists/<skin>/). Nye specialister
+# starter fra den samlede 22-skins-model, som allerede har klassevægte for alle skins.
+specialist:
+  init: artifacts/ckpt/multi_22skins.pt
 web: {max_upload_mb: 15, max_megapixels: 50, min_side: 64, save_uploads: false, rate_limit_per_min: 10, conf_threshold: 0.35}
 
 # Profiler flettes oven på ovenstående med --profile <navn>.
@@ -69,9 +90,9 @@ profiles:
   # Lav-ressource: ViT-S ved 336 px. Bruges uden CUDA-GPU – og på AMD/ROCm (RX 9070 XT),
   # hvor flash/efficient-attention mangler: 448 px × 96 giver ~0,9 s/step (≈10 t for 40k),
   # 336 px × 64 giver ~0,25 s/step på GPU'en og bliver data-bundet (~0,45 s/step).
-  # Alle 22 skins (22 022 klasser): K=1 giver flest forskellige klasser pr. step (ArcFace behøver
-  # ikke par), og val køres sjældnere, fordi val-sættet er 16,5k billeder.
+  # Specialist (ét skin, 1001 klasser): samme opskrift som AK-47-modellen (P=32, K=2), men kortere,
+  # fordi den starter fra den samlede model.
   low:
     model: {backbone: vit_small_patch14_dinov2.lvd142m, input_size: 336}
     # 10 workers: hver worker bruger ~1 GB privat hukommelse (torch); 15 sprængte commit-grænsen.
-    train: {P: 64, K: 1, accum: 1, iterations: 50000, val_every: 5000, ckpt_every: 2500, num_workers: 10}
+    train: {P: 32, K: 2, accum: 1, iterations: 8000, val_every: 2000, ckpt_every: 2000, num_workers: 10}

@@ -160,6 +160,28 @@ class WebCfg(_Strict):
     cors_origins: list[str] = []
 
 
+class RouterCfg(_Strict):
+    """Skin-routeren: DINOv2-klassifikator over skins (kun de sidste blokke trænes)."""
+    backbone: str = "vit_base_patch14_dinov2.lvd142m"
+    input_size: int = 224
+    train_blocks: int = 4
+    iterations: int = 6000
+    batch: int = 64
+    lr_backbone: float = 1.0e-5
+    lr_head: float = 1.0e-3
+    weight_decay: float = 0.05
+    warmup: int = 300
+    label_smoothing: float = 0.1
+    val_every: int = 1000
+    num_workers: int = 10
+    seed: int = 7
+
+
+class SpecialistCfg(_Strict):
+    """Specialister: én seed-model pr. skin (artifacts/specialists/<skin>/)."""
+    init: Path | None = None     # warm start for nye specialister (backbone + kendte klassevægte)
+
+
 class KindCfg(_Strict):
     first_person: Literal["box", "slab"]
     alt_side_prob: float
@@ -170,6 +192,7 @@ class KindCfg(_Strict):
     mode_probs: dict[Mode, float]
     view_probs: dict[View, float]
     display_views: list[View]
+    detect_prompt: str = "a weapon."   # specialistens detektor-prompt (én frase)
 
 
 class ItemCfg(_Strict):
@@ -222,6 +245,8 @@ class Config(_Strict):
     retrieval: RetrievalCfg
     detector: DetectorCfg
     web: WebCfg
+    router: RouterCfg = RouterCfg()
+    specialist: SpecialistCfg = SpecialistCfg()
     catalog: Catalog | None = None
     profiles: dict[str, dict] = {}
     profile: str | None = None
@@ -240,6 +265,13 @@ class Config(_Strict):
     @property
     def artifacts(self) -> Path:
         return self.resolve(self.paths.artifacts)
+
+    def specialist_dir(self, item_id: str) -> Path:
+        return self.artifacts / "specialists" / item_id
+
+    @property
+    def router_dir(self) -> Path:
+        return self.artifacts / "router"
 
 
 def _deep_merge(base: dict, over: dict) -> dict:
