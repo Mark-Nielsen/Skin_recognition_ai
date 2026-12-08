@@ -52,6 +52,8 @@ def main() -> None:
     ap.add_argument("--config", default="configs/default.yaml")
     ap.add_argument("--items", nargs="*", default=None, help="skins i den rækkefølge, de skal trænes")
     ap.add_argument("--eval", action="store_true", help="kør chseed-eval --pipeline bagefter")
+    ap.add_argument("--iterations", type=int, default=None,
+                    help="overstyr profilens iterationer (fx flere for skins, som init-modellen ikke kender)")
     args = ap.parse_args()
     cfg = load_config(args.config, "low")
     items = args.items or [it.id for it in cfg.items.items]
@@ -62,8 +64,11 @@ def main() -> None:
     for n, item in enumerate(todo, 1):
         log = logs / f"specialist_{item}.log"
         t0 = time.time()
+        total = args.iterations or cfg.train.iterations
         cmd = [tool("chseed-train"), "--config", args.config, "--profile", "low", "--item", item]
-        resume = unfinished_run(cfg, item, cfg.train.iterations)
+        if args.iterations:
+            cmd += ["--iterations", str(args.iterations)]
+        resume = unfinished_run(cfg, item, total)
         if resume:
             cmd += ["--resume", str(resume)]
         print(f"[kø] {n}/{len(todo)} {item}: træner{' (genoptager)' if resume else ''} → {log}", flush=True)

@@ -81,7 +81,8 @@ def warm_start(model: Embedder, head: SubCenterArcFace, cfg: Config, classes: li
     todo = set(range(len(classes))) - set(copied)
     rows = []
     if todo:  # kun hvis init-modellen ikke kender alle klasser
-        rows = [r for r in read_index(build_imprint_set(cfg))
+        need = sorted({classes[j][0] for j in todo})
+        rows = [r for r in read_index(build_imprint_set(cfg, items=need))
                 if (r["item"], r["seed"]) in idx and idx[(r["item"], r["seed"])] in todo]
     model.to(device).eval()
     sums = torch.zeros(len(classes), W.shape[2], device=device)

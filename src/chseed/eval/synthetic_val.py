@@ -46,20 +46,26 @@ def _render(job: tuple) -> tuple[str, str, int, str]:
 
 
 def _build(cfg: Config, out: Path, jobs: list, hard: bool, workers: int | None) -> Path:
+    """Render de jobs, der mangler i index.csv, og tilføj dem. Et index med flere rækker end jobs
+    (fx bygget med et større katalog) er gyldigt, så længe alle jobs er med – hver sample har sin
+    egen RNG, så eksisterende billeder er identiske med en ny rendering."""
     index = out / "index.csv"
+    rows: list = []
     if index.exists():
-        with open(index, encoding="utf-8") as f:
-            if sum(1 for _ in f) - 1 == len(jobs):
-                return index
+        with open(index, newline="", encoding="utf-8") as f:
+            rows = [(r["file"], r["item"], int(r["seed"]), r["mode"]) for r in csv.DictReader(f)]
+    have = {r[0] for r in rows}
+    todo = [j for j in jobs if Path(j[-1]).name not in have]
+    if not todo:
+        return index
     out.mkdir(parents=True, exist_ok=True)
     workers = workers or max(1, (os.cpu_count() or 2) - 1)
-    print(f"[synth] genererer {len(jobs)} billeder i {out} med {workers} processer ...", flush=True)
+    print(f"[synth] genererer {len(todo)} billeder i {out} med {workers} processer ...", flush=True)
     with get_context("spawn").Pool(workers, initializer=_init, initargs=(cfg, hard)) as pool:
-        rows = []
-        for k, r in enumerate(pool.imap(_render, jobs, chunksize=16), 1):
+        for k, r in enumerate(pool.imap(_render, todo, chunksize=16), 1):
             rows.append(r)
             if k % 5000 == 0:
-                print(f"[synth] {k}/{len(jobs)}", flush=True)
+                print(f"[synth] {k}/{len(todo)}", flush=True)
     with open(index, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["file", "item", "seed", "mode"])

@@ -84,7 +84,7 @@ class RouterEval:
         self.cfg, self.device = cfg, device
         self.items = [it.id for it in cfg.items.items]
         ii = {it: k for k, it in enumerate(self.items)}
-        rows = read_index(build_synthetic_val(cfg))
+        rows = [r for r in read_index(build_synthetic_val(cfg)) if r["item"] in ii]  # kun kendte skins
         self.paths = [r["path"] for r in rows]
         self.y = np.array([ii[r["item"]] for r in rows])
         self.modes = np.array([r["mode"] for r in rows])
