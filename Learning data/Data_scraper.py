@@ -4,8 +4,8 @@ Kilde: https://disfile.dispattern.com/<KATEGORI>/<VÅBEN>/<SKIN>/<View>/<seed>.w
 (robots.txt på disfile tillader crawling af renders; kun /api/ er udelukket).
 
 Case Hardened findes på 24 genstande i CS2 (20 knive, Hydra-handsker, AK-47, Five-SeveN,
-MAC-10). Dispattern har 22 af dem: M9 Bayonet og Shadow Daggers findes ikke på sitet
-(hverken i sitemap.xml eller på billedværten) og kan derfor ikke hentes herfra.
+MAC-10), og dispattern har dem alle. M9 Bayonet og Shadow Daggers står ikke i sitemap.xml, men
+ligger på billedværten under mapper med mellemrum ("M9 BAYONET", "SHADOW DAGGERS").
 
 Output (relativt til denne fil):
     <Navn>_Case_Hardened/<View>/seed_<N>.webp     fx Karambit_Case_Hardened/Front/seed_661.webp
@@ -26,6 +26,7 @@ import random
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -52,7 +53,8 @@ class Skin:
         return self.name.replace(" ", "_") + "_Case_Hardened"
 
     def url(self, view: str, seed: int) -> str:
-        return f"{BASE_URL}/{self.category}/{self.folder}/{self.skin}/{view}/{seed}.webp"
+        folder = urllib.parse.quote(self.folder)  # fx "M9 BAYONET" → "M9%20BAYONET"
+        return f"{BASE_URL}/{self.category}/{folder}/{self.skin}/{view}/{seed}.webp"
 
 
 V3 = ("Front", "Back", "Top")
@@ -82,8 +84,9 @@ SKINS: list[Skin] = [
     Skin("Survival Knife", "KNIFES", "SURVIVAL", "SURVIVAL_KNIFE_CASE_HARDENED", V3),
     Skin("Talon Knife", "KNIFES", "TALON", "TALON_KNIFE_CASE_HARDENED", V3),
     Skin("Ursus Knife", "KNIFES", "URSUS", "URSUS_KNIFE_CASE_HARDENED", V3),
+    Skin("M9 Bayonet", "KNIFES", "M9 BAYONET", "M9_BAYONET_CASE_HARDENED", V3),
+    Skin("Shadow Daggers", "KNIFES", "SHADOW DAGGERS", "SHADOW_DAGGERS_CASE_HARDENED", V3),
 ]
-NOT_AVAILABLE = ["M9 Bayonet", "Shadow Daggers"]  # findes i CS2, men ikke på dispattern
 
 
 def _request(url: str, method: str = "GET") -> tuple[int, bytes, str]:
@@ -163,7 +166,6 @@ def main() -> None:
     if args.list:
         for s in SKINS:
             print(f"{s.name:16s} -> {s.out_name:32s} {s.category}/{s.folder}/{s.skin} {s.views}")
-        print("Ikke tilgængelige på dispattern:", ", ".join(NOT_AVAILABLE))
         return
     if args.check:
         check()
@@ -200,11 +202,11 @@ def main() -> None:
     for s in skins:
         d = OUT_DIR / s.out_name
         counts = {v: len(list((d / v).glob("seed_*.webp"))) if (d / v).is_dir() else 0 for v in s.views}
-        manifest[s.out_name] = {"name": f"{s.name} | Case Hardened", "source": f"{BASE_URL}/{s.category}/{s.folder}/{s.skin}",
+        manifest[s.out_name] = {"name": f"{s.name} | Case Hardened", "source": f"{BASE_URL}/{s.category}/{urllib.parse.quote(s.folder)}/{s.skin}",
                                 "views": list(s.views), "files_per_view": counts,
                                 "complete": all(c == len(SEEDS) for c in counts.values()),
                                 "errors": stats[s.name]["errors"][:20]}
-    manifest["_not_available_on_dispattern"] = NOT_AVAILABLE
+    manifest.pop("_not_available_on_dispattern", None)
     manifest_p.write_text(json.dumps(manifest, indent=1, ensure_ascii=False), encoding="utf-8")
 
     print(f"\nFærdig på {(time.time() - t0) / 60:.1f} min.")
