@@ -144,18 +144,30 @@ pytest
 Nogle tests springes over, hvis `artifacts/refs/` ikke er bygget (kør `chseed-audit` og
 `chseed-preprocess` først).
 
-## Resultater (checkpoint fra iteration 12 000, profil `low`)
+## Resultater (samlet model, 22 skins / 22 022 klasser, 50 000 iterationer, profil `low`)
 
-| | Top-1 | Top-3 |
-|---|---|---|
-| Syntetisk val, first-person | 0,990 | **0,999** |
-| Syntetisk val, inspect / del-crop | 0,860 / 0,857 | 0,886 / 0,907 |
-| Real test (seed 555 med sticker, seed 661 med HUD/StatTrak/handske) | 2/2 | 2/2 |
-| Zero-shot DINOv2 (til sammenligning) | 0,002 | 0,006 |
+Syntetisk val: hver 4. seed × 3 tilstande × 22 skins = 16 566 billeder. "Skin" er andelen, hvor
+skinnet genkendes korrekt. "Top-3 | skin" er top-3 for seedet, når skinnet er rigtigt.
 
-Svartid pr. request: ca. 0,3 s på GPU (RX 9070 XT) og ca. 3 s på CPU (den officielle CPU-build af
-PyTorch). Hele ablationstabellen ligger i `artifacts/eval/summary.md`. Real test har kun 2 billeder,
-så tilføj gerne flere (se nedenfor).
+| Syntetisk val | Skin | Top-1 | Top-3 | Top-3 \| skin |
+|---|---|---|---|---|
+| Alle | 0,961 | 0,814 | **0,866** | 0,873 |
+| First-person | 0,998 | 0,964 | **0,983** | 0,984 |
+| Inspect | 0,943 | 0,823 | 0,846 | 0,851 |
+| Del-crop | 0,943 | 0,656 | 0,769 | 0,786 |
+
+Top-3 pr. skin ligger mellem 0,80 (Stiletto) og 0,95 (Hydra-handsker). Se `synthetic_by_item` i
+`artifacts/eval/finetuned.json`. Index-kalibrering: T_item = 0,61, T = 0,58, β = 0 (re-ranking er slået fra).
+
+**Real test (2 AK-47-screenshots): 0/2.** Den samlede model gætter forkert skin på begge
+(Paracord Knife / MAC-10), og selv med AK-47 tvunget rammer den ikke seedet. Den gamle model,
+der kun var trænet på AK-47 (`artifacts/ckpt/best_ak47.pt`, 1 001 klasser), ramte 2/2 med top-3.
+Den syntetiske træning dækker altså ikke domænegabet til rigtige in-game-billeder godt nok, når
+der skal skelnes mellem 22 skins. Der er brug for flere rigtige testbilleder og bedre augmentering
+(se "Flere testdata"), før tallene på rigtige screenshots er til at stole på.
+
+Tider fra `chseed-predict` (første kald, RX 9070 XT): klassifikation ca. 0,6 s og detektor ca. 8 s
+(inkl. opvarmning). Hele evalueringen ligger i `artifacts/eval/finetuned.json`.
 
 ## Vigtigt at vide
 
