@@ -32,6 +32,7 @@ from torch.utils.data import DataLoader
 
 from chseed.config import Config, config_from_dict, load_config
 from chseed.data.dataset import PKBatches, catalog_classes
+from chseed.io import atomic_torch_save
 from chseed.model.embedder import Embedder, pick_device
 from chseed.model.losses import SubCenterArcFace
 
@@ -138,8 +139,8 @@ def lr_factor(it: int, total: int, warmup: int) -> float:
 def export_specialist(ck: dict, dst: Path, item: str, cfg_dump: dict, source: str) -> None:
     """Gem en specialist uden optimizer-tilstand (kun det, inferens og evaluering skal bruge)."""
     dst.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"model": ck["model"], "head": ck["head"], "config": cfg_dump, "classes": ck_classes_list(ck),
-                "item": item, "iteration": ck.get("iteration"), "source": source}, dst)
+    atomic_torch_save({"model": ck["model"], "head": ck["head"], "config": cfg_dump, "classes": ck_classes_list(ck),
+                       "item": item, "iteration": ck.get("iteration"), "source": source}, dst)
 
 
 def ck_classes_list(ck: dict) -> list[list]:
@@ -242,10 +243,10 @@ def main() -> None:
     amp = t.amp and device.type == "cuda"
 
     def save(path: Path, it: int) -> None:
-        torch.save({"model": model.state_dict(), "head": head.state_dict(), "opt": opt.state_dict(),
-                    "iteration": it, "best": best, "config": cfg_dump,
-                    "classes": [list(c) for c in classes],
-                    "git": git_hash()}, path)
+        atomic_torch_save({"model": model.state_dict(), "head": head.state_dict(), "opt": opt.state_dict(),
+                           "iteration": it, "best": best, "config": cfg_dump,
+                           "classes": [list(c) for c in classes],
+                           "git": git_hash()}, path)
 
     print(f"[train] {device} | specialist {args.item} | {len(classes)} klasser | profil={cfg.profile} | input={cfg.model.input_size} | P×K={t.P}×{t.K} "
           f"accum={t.accum} | workers={nw} | iterationer {start}→{t.iterations} | run {run}", flush=True)

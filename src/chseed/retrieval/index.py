@@ -19,6 +19,7 @@ import numpy as np
 import torch
 
 from chseed.config import Config, load_config
+from chseed.io import atomic_write_text
 from chseed.retrieval.predict import ckpt_hash, combine
 
 T_GRID = np.exp(np.linspace(np.log(0.05), np.log(10), 120))
@@ -79,7 +80,7 @@ def build_index(cfg: Config, item: str, device: torch.device) -> dict:
             "val_top1": float(correct.mean()), "val_top3": top3(final, pos),
             "val_top3_by_mode": {str(m): top3(final[d["modes"] == m], pos[d["modes"] == m])
                                  for m in dict.fromkeys(d["modes"])}}
-    (cfg.specialist_dir(item) / "index.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    atomic_write_text(cfg.specialist_dir(item) / "index.json", json.dumps(meta, indent=1))
     return meta
 
 
@@ -87,7 +88,11 @@ def index_valid(cfg: Config, item: str) -> bool:
     d = cfg.specialist_dir(item)
     if not (d / "best.pt").exists() or not (d / "index.json").exists():
         return False
-    return json.loads((d / "index.json").read_text(encoding="utf-8")).get("ckpt_hash") == ckpt_hash(d / "best.pt")
+    try:
+        meta = json.loads((d / "index.json").read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError):  # halvt skrevet fil fra et nedbrud → byg igen
+        return False
+    return meta.get("ckpt_hash") == ckpt_hash(d / "best.pt")
 
 
 def main() -> None:

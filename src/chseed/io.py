@@ -85,3 +85,29 @@ def letterbox(img: np.ndarray, size: int, fill: tuple[int, int, int] = NEUTRAL_G
     x0, y0 = (size - nw) // 2, (size - nh) // 2
     out[y0:y0 + nh, x0:x0 + nw] = r
     return out
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Skriv tekst via en midlertidig fil + os.replace, så et nedbrud aldrig efterlader en halv fil."""
+    import os
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def atomic_torch_save(obj, path: Path) -> None:
+    """torch.save via en midlertidig fil + os.replace (se atomic_write_text)."""
+    import os
+
+    import torch
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as f:
+        torch.save(obj, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)

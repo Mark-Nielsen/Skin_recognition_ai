@@ -30,6 +30,7 @@ import torch.nn.functional as F
 
 from chseed.config import Config, load_config
 from chseed.data.dataset import MODES
+from chseed.io import atomic_torch_save, atomic_write_text
 
 T_GRID = np.exp(np.linspace(np.log(0.05), np.log(10), 120))
 
@@ -201,7 +202,7 @@ def main() -> None:
         ck = {"model": model.state_dict(), "iteration": it, "best": best, "meta": {**meta_base, **(extra or {})}}
         if with_opt:
             ck["opt"] = opt.state_dict()
-        torch.save(ck, path)
+        atomic_torch_save(ck, path)
 
     model.train()
     it_data = iter(loader)
@@ -248,8 +249,8 @@ def main() -> None:
                 T = fit_temperature(res["_logits"], ev.y)
                 metrics = {k: v for k, v in res.items() if not k.startswith("_")}
                 save(out / "router.pt", done, {"temperature": T, "iteration": done, "val": metrics}, with_opt=False)
-                (out / "meta.json").write_text(json.dumps({**meta_base, "temperature": T, "iteration": done,
-                                                           "val": metrics}, indent=1), encoding="utf-8")
+                atomic_write_text(out / "meta.json", json.dumps({**meta_base, "temperature": T, "iteration": done,
+                                                                 "val": metrics}, indent=1))
                 print(f"[router-val] ny router.pt (syntetisk {best:.3f}, T={T:.3f})", flush=True)
     log.close()
     print(f"[router] færdig. Bedste syntetiske nøjagtighed {best:.3f}. {out / 'router.pt'}")
