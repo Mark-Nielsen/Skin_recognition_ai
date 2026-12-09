@@ -325,7 +325,10 @@ def draw_hand(img: np.ndarray, rng: np.random.Generator, anchor: tuple[float, fl
     col = np.array(HAND_COLORS[rng.integers(len(HAND_COLORS))], np.float32)
     mask = np.zeros((H, W), np.uint8)
     ax, ay = anchor
-    s = max(scale, 8.0)
+    if not np.isfinite(scale):
+        return
+    # Stærk perspektiv kan give en enorm skala; cv2.line tillader højst tykkelse 1024.
+    s = float(np.clip(scale, 8.0, min(0.5 * max(H, W), 600.0)))
     ang = rng.uniform(-40, 40)
     cv2.ellipse(mask, (int(ax), int(ay + 0.4 * s)), (int(0.9 * s), int(0.6 * s)), ang, 0, 360, 255, -1)
     for i in range(4):  # fingre lagt hen over våbnet
