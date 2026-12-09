@@ -78,7 +78,7 @@ router:
   warmup: 300
   label_smoothing: 0.1
   val_every: 1000
-  num_workers: 10
+  num_workers: 6              # 10 gav hårde genstarte ved jobstart (RAM/strømtop)
 # Specialister (chseed-train --item <skin> → artifacts/specialists/<skin>/). Nye specialister
 # starter fra den samlede 22-skins-model, som allerede har klassevægte for alle skins.
 specialist:
@@ -95,4 +95,4 @@ profiles:
   low:
     model: {backbone: vit_small_patch14_dinov2.lvd142m, input_size: 336}
     # 10 workers: hver worker bruger ~1 GB privat hukommelse (torch); 15 sprængte commit-grænsen.
-    train: {P: 32, K: 2, accum: 1, iterations: 8000, val_every: 2000, ckpt_every: 2000, num_workers: 10}
+    train: {P: 32, K: 2, accum: 1, iterations: 8000, val_every: 2000, ckpt_every: 2000, num_workers: 6}
