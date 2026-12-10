@@ -4,14 +4,14 @@ AI explanation of the product:
 # chseed – Case Hardened Pattern Finder (CS2)
 
 Upload a CS2 screenshot (`.jpg`/`.png`) of **any Case Hardened skin**. A **router** recognises
-which of the 22 skins it is (AK-47, Five-SeveN, MAC-10, Hydra Gloves and 18 knives) and passes the
+which of the 24 skins it is (AK-47, Five-SeveN, MAC-10, Hydra Gloves and 20 knives) and passes the
 image on to a **specialist**: a model trained only on that skin's seeds. The specialist answers
 with the **3 most likely pattern seeds**, their relative confidence and reference images, so you
 can compare for yourself. If you already know the skin, you can pick its specialist directly and
 skip the router. The original specification (AK-47 only) is in [SPEC.md](SPEC.md).
 
 ```
-upload ─┬─ Model: Auto ──→ crop (Grounding DINO "a weapon.") → router (DINOv2-B, 22 skins) ─┐
+upload ─┬─ Model: Auto ──→ crop (Grounding DINO "a weapon.") → router (DINOv2-B, 24 skins) ─┐
         └─ Model: <skin> specialist ──────────────────────────────────────────────────────┤
                                                                                            ▼
         crop with the skin's own prompt ("a rifle.", "a knife.", "a glove." …; adjustable in the UI)
@@ -34,13 +34,12 @@ compression. Real screenshots are used only for evaluation.
 All Case Hardened skins in CS2. Renders come from [dispattern](https://dispattern.com). The catalog
 is in [configs/items.yaml](configs/items.yaml). The order is the router's class index, so new skins
 are added at the end (and the router is retrained). The file also holds each item kind's detector
-prompt (`detect_prompt`). M9 Bayonet and Shadow Daggers have been downloaded and are being added
-as skins 23 and 24.
+prompt (`detect_prompt`). Every skin has a trained specialist.
 
 | Kind | Skins | First-person in the generator | References |
 |---|---|---|---|
 | rifle/pistol/smg | AK-47, Five-SeveN, MAC-10 | box model (AK-47: hand-made parts; others: automatic from measured Top geometry) | Front, Back, Top |
-| knife | Bayonet, Bowie, Butterfly, Classic, Falchion, Flip, Gut, Huntsman, Karambit, Kukri, Navaja, Nomad, Paracord, Skeleton, Stiletto, Survival, Talon, Ursus | tilted plate (Front or Back) | Front, Back (Top is rarely used in training) |
+| knife | Bayonet, Bowie, Butterfly, Classic, Falchion, Flip, Gut, Huntsman, Karambit, Kukri, M9 Bayonet, Navaja, Nomad, Paracord, Shadow Daggers, Skeleton, Stiletto, Survival, Talon, Ursus | tilted plate (Front or Back) | Front, Back (Top is rarely used in training) |
 | gloves | Hydra Gloves | tilted plate + covering weapon | Front (backs of the hands), Back (palms) |
 
 ## Installation
@@ -111,9 +110,9 @@ section).
 | 1 – part check | `python scripts/draw_parts_overlay.py [--items ...]` | `artifacts/audit/<skin>/parts_overlay_*.png` |
 | 2 – generator (visual check) | `python scripts/dump_augment_grid.py --n 64 --mode all\|first_person\|inspect\|part_crop [--items ...]` | `artifacts/augment/` |
 | 3a – zero-shot baseline | `chseed-eval --baseline --item ak-47 --profile low` | `artifacts/eval/baseline_ak-47.json` |
-| 3b – router | `chseed-train-router` | `artifacts/router/router.pt`, `meta.json` (about 30 min) |
+| 3b – router | `chseed-train-router` | `artifacts/router/router.pt`, `meta.json` (about 35 min) |
 | 3c – one specialist | `chseed-train --profile low --item nomad-knife` | `artifacts/runs/<time>_<skin>/`, `artifacts/specialists/<skin>/best.pt` |
-| 3c – all specialists | `python scripts/train_specialists.py [--items ...] [--eval]` | trains + calibrates every missing one, one at a time (about 50 min per skin) |
+| 3c – all specialists | `python scripts/train_specialists.py [--items ...] [--eval]` | trains + calibrates every missing one, one at a time (40–75 min per skin) |
 | 3 – curves | `python scripts/plot_training.py artifacts/runs/<run>` | `<run>/curves.png` |
 | 6 – calibration | `chseed-build-index --item nomad-knife` · `--all` | `artifacts/specialists/<skin>/index.json` |
 | 5 – evaluation | `chseed-eval --pipeline` · `chseed-eval --item nomad-knife` · `chseed-eval --ablations --item ak-47` | `artifacts/eval/pipeline.md/.json`, `specialist_<skin>.json`, `summary.md` |
@@ -128,7 +127,9 @@ Relative paths in the config are resolved from the repo root, so the commands wo
 (`specialist.init` = `artifacts/ckpt/multi_22skins.pt`), which already has class weights for every
 skin (top-3 given the skin ≈ 0.87), and are then fine-tuned on one skin only. With `--no-init` they
 train from DINOv2. Classes the init model doesn't know are initialised by *imprinting* (the mean
-embedding of 2 synthetic samples per class, `artifacts/imprint/`).
+embedding of 2 synthetic samples per class, `artifacts/imprint/`). M9 Bayonet and Shadow Daggers
+were added after the combined model, so they start from imprinting and train for 12,000 iterations
+(`train_specialists.py --items m9-bayonet shadow-daggers --iterations 12000`).
 
 **The AK-47 specialist** is the original AK-47 model, imported without further training:
 `chseed-train --item ak-47 --import-ckpt artifacts/ckpt/best_ak47.pt` followed by
@@ -202,35 +203,62 @@ Some tests are skipped if `artifacts/refs/` hasn't been built (run `chseed-audit
 
 ## Results
 
-Synthetic val: every 4th seed × 3 modes × 22 skins = 16,566 images (never used for training).
+Synthetic val: every 4th seed × 3 modes × 24 skins = 18,072 images (never used for training).
 Real test: 2 AK-47 screenshots (seed 555 with a sticker, seed 661 with HUD/StatTrak/glove).
+Full numbers: `artifacts/eval/pipeline.md` (`chseed-eval --pipeline`).
 
-**Router** (DINOv2-B, 6000 iterations, about 30 min):
+**Whole program** (router → specialist):
 
-| Synthetic val | Correct skin |
-|---|---|
-| All | **0.968** |
-| First-person / inspect / part crop | 0.996 / 0.948 / 0.961 |
-| Real test | **2/2** (p = 0.97 and 0.99 for AK-47) |
+| Synthetic val | Correct skin | Top-3 given correct skin | Top-3 end to end |
+|---|---|---|---|
+| All | 0.967 | 0.939 | **0.923** |
+| First-person | 0.996 | 0.993 | 0.989 |
+| Inspect | 0.946 | 0.892 | 0.881 |
+| Part crop | 0.959 | 0.930 | 0.900 |
+| Real test | **2/2** (p = 0.98 and 0.99) | **2/2** (both seeds at #1) | **2/2** |
 
-The combined 22-skin model scored 0.961 on synthetic val, but got only 1 of the 2 real images right
-(Five-SeveN 62 % vs. AK-47 35 % on seed 555), even after the detector fix.
+The router (DINOv2-B, 6000 iterations, about 35 min) mostly confuses knives with a similar shape:
+Nomad ↔ Ursus/Classic, Classic ↔ Nomad/Skeleton, Kukri → Nomad.
 
-**AK-47 specialist** (the original AK-47 model, `artifacts/ckpt/best_ak47.pt`):
+**Per skin** (synthetic val, top-3 end to end):
 
-| | Top-1 | Top-3 |
-|---|---|---|
-| Synthetic val (AK-47) | 0.883 | **0.916** (first-person 1.000 · inspect 0.861 · part crop 0.888) |
-| Real test, router → specialist | **2/2** | **2/2** (both seeds at #1) |
+| Skin | Router | Top-3 given skin | Top-3 end to end |
+|---|---|---|---|
+| Hydra Gloves | 0.999 | 0.996 | **0.996** |
+| MAC-10 | 0.991 | 0.984 | 0.983 |
+| Five-SeveN | 0.996 | 0.975 | 0.975 |
+| M9 Bayonet | 0.973 | 0.972 | 0.963 |
+| Huntsman Knife | 0.972 | 0.955 | 0.947 |
+| Butterfly Knife | 0.979 | 0.947 | 0.940 |
+| Shadow Daggers | 0.977 | 0.944 | 0.939 |
+| Talon Knife | 0.981 | 0.939 | 0.936 |
+| Navaja Knife | 0.972 | 0.943 | 0.934 |
+| Gut Knife | 0.977 | 0.936 | 0.928 |
+| Karambit | 0.977 | 0.934 | 0.928 |
+| Bowie Knife | 0.975 | 0.931 | 0.926 |
+| Falchion Knife | 0.967 | 0.943 | 0.926 |
+| AK-47 | 0.981 | 0.916 | 0.916 |
+| Kukri Knife | 0.951 | 0.936 | 0.910 |
+| Skeleton Knife | 0.948 | 0.931 | 0.903 |
+| Survival Knife | 0.952 | 0.923 | 0.903 |
+| Bayonet | 0.954 | 0.926 | 0.902 |
+| Flip Knife | 0.958 | 0.918 | 0.895 |
+| Stiletto Knife | 0.971 | 0.900 | 0.894 |
+| Paracord Knife | 0.962 | 0.907 | 0.892 |
+| Ursus Knife | 0.950 | 0.916 | 0.883 |
+| Nomad Knife | 0.916 | 0.932 | 0.876 |
+| Classic Knife | 0.927 | 0.923 | 0.869 |
 
-For comparison, the combined model reached top-3 0.834 on the AK-47 synthetic val.
+**Compared with the combined model:** the single 22-skin model scored 0.961 for the skin on
+synthetic val, but got only 1 of the 2 real images right (Five-SeveN 62 % vs. AK-47 35 % on seed
+555), and its AK-47 top-3 was 0.834. The AK-47 specialist (the original AK-47 model) is at 0.916
+and finds both real seeds at #1.
 
-**The other specialists** are trained with `python scripts/train_specialists.py` (about 50 min per
-skin). They start from the combined model, which is already at top-3 ≈ 0.87 per skin. Numbers for
-the whole program are written to `artifacts/eval/pipeline.md` by `chseed-eval --pipeline`.
+Training took 40–75 min per specialist (8000 iterations; 90–100 min for M9 Bayonet and Shadow
+Daggers at 12,000) on the RX 9070 XT.
 
-There are no real screenshots of knives, gloves or pistols yet, so the router and the new
-specialists have only been measured on synthetic images for those skins. See "More test data".
+There are no real screenshots of knives, gloves or pistols yet, so the router and those
+specialists have only been measured on synthetic images. See "More test data".
 
 ## Good to know
 
@@ -245,8 +273,10 @@ specialists have only been measured on synthetic images for those skins. See "Mo
   (`retrieval.rerank.enabled`) and is not part of the router/specialist pipeline (the module still
   exists for the ablations). Flip TTA didn't improve top-3 either and is also turned off.
   See `artifacts/eval/summary.md`.
-- **Memory during training:** each DataLoader worker uses about 3 GB (commit). Run only one
-  training at a time; `scripts/train_specialists.py` does this automatically.
+- **Memory and stability during training:** each DataLoader worker uses about 3 GB (commit), and
+  starting 10 workers at once together with the GPU made the PC hard-reset several times. The
+  default is now 6 workers, `scripts/train_specialists.py` pauses 90 s between jobs (`--pause`), and
+  checkpoints and `index.json` are written atomically. Run only one training at a time.
 - **CPU speed:** the ROCm build of PyTorch has a slow CPU path (no MKL). Use the official CPU build,
   as the Docker image does, if the app has to run without a GPU.
 - **Confidence is relative:** the percentages are split between the top candidates and are not an
