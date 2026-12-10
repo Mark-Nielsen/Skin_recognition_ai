@@ -37,7 +37,7 @@ def test_output_shape_all_modes(gen, item, mode):
 def test_catalog_classes():
     from chseed.data.dataset import catalog_classes
     cl = catalog_classes(cfg)
-    assert len(cl) == 22 * 1001 and cl[0] == ("ak-47", 0) and len(set(cl)) == len(cl)
+    assert len(cl) == 24 * 1001 and cl[0] == ("ak-47", 0) and len(set(cl)) == len(cl)
 
 
 def test_hue_above_15_rejected_by_config():

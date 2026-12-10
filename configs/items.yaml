@@ -27,6 +27,8 @@ items:
   - {id: survival-knife, name: Survival Knife, folder: Survival_Knife_Case_Hardened, kind: knife}
   - {id: talon-knife, name: Talon Knife, folder: Talon_Knife_Case_Hardened, kind: knife}
   - {id: ursus-knife, name: Ursus Knife, folder: Ursus_Knife_Case_Hardened, kind: knife}
+  - {id: m9-bayonet, name: M9 Bayonet, folder: M9_Bayonet_Case_Hardened, kind: knife}
+  - {id: shadow-daggers, name: Shadow Daggers, folder: Shadow_Daggers_Case_Hardened, kind: knife}
 
 # Hvordan hver slags genstand genereres og vises.
 #   first_person   box  = pseudo-3D-kassemodel (kræver Top-view med målbar geometri; ellers slab)

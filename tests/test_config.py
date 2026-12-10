@@ -34,7 +34,7 @@ def test_input_size_must_be_divisible_by_14():
 def test_catalog_loaded():
     cfg = load_config("configs/default.yaml")
     ids = [i.id for i in cfg.items.items]
-    assert len(ids) == 22 and ids[0] == "ak-47" and len(set(ids)) == 22
+    assert len(ids) == 24 and ids[0] == "ak-47" and len(set(ids)) == 24
     assert cfg.items.display_name("karambit") == "★ Karambit | Case Hardened"
     assert cfg.items.display_name("ak-47") == "AK-47 | Case Hardened"
     assert cfg.items.kind("hydra-gloves").display_views == ["front", "back"]
