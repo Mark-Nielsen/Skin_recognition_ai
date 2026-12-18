@@ -27,6 +27,7 @@ VAL_RNG = 20261129
 GALLERY_RNG = 777
 IMPRINT_RNG = 4242
 VAL_SEED_STEP = 4
+GEN = "v2"  # generator-version: hæv den, når generatoren ændres, så gamle billedsæt ikke genbruges
 _GEN: SyntheticGenerator | None = None
 
 
@@ -78,7 +79,7 @@ def _item_index(cfg: Config) -> dict[str, int]:
 
 
 def synthetic_val_dir(cfg: Config) -> Path:
-    return cfg.artifacts / "synthetic_val" / f"multi_{cfg.model.input_size}"
+    return cfg.artifacts / "synthetic_val" / f"multi_{cfg.model.input_size}_{GEN}"
 
 
 def build_synthetic_val(cfg: Config, n_per: int = 1, workers: int | None = None) -> Path:
@@ -92,7 +93,7 @@ def build_synthetic_val(cfg: Config, n_per: int = 1, workers: int | None = None)
 
 def build_imprint_set(cfg: Config, n_per: int = 2, items: list[str] | None = None, workers: int | None = None) -> Path:
     tag = "all" if items is None else "_".join(items)
-    out = cfg.artifacts / "imprint" / f"{cfg.model.input_size}_{tag}"
+    out = cfg.artifacts / "imprint" / f"{cfg.model.input_size}_{GEN}_{tag}"
     ii = _item_index(cfg)
     jobs = [(IMPRINT_RNG, ii[it], it, s, -1, i, str(out / f"i_{it}_{s}_{i}.jpg"))
             for it, s in catalog_classes(cfg) if items is None or it in items for i in range(n_per)]
@@ -100,7 +101,7 @@ def build_imprint_set(cfg: Config, n_per: int = 2, items: list[str] | None = Non
 
 
 def build_gallery(cfg: Config, n_per: int = 8, workers: int | None = None) -> Path:
-    out = cfg.artifacts / "eval" / "baseline_gallery" / f"multi_{cfg.model.input_size}"
+    out = cfg.artifacts / "eval" / "baseline_gallery" / f"multi_{cfg.model.input_size}_{GEN}"
     ii = _item_index(cfg)
     jobs = [(GALLERY_RNG, ii[it], it, s, -1, i, str(out / f"g_{it}_{s}_{i}.jpg"))
             for it, s in catalog_classes(cfg) for i in range(n_per)]
