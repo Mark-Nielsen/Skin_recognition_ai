@@ -18,8 +18,8 @@ import torch
 from torch.utils.data import IterableDataset, get_worker_info
 
 from chseed.config import Config
-from chseed.data.augment import (Assets, composite, degrade, draw_hand, draw_hud, elastic, occlude_texture,
-                                 photometric, shade_layer)
+from chseed.data.augment import (Assets, composite, degrade, draw_glove, draw_hand, draw_hud, elastic, metal_tone,
+                                 occlude_texture, photometric, shade_layer)
 from chseed.data.fp_render import GunModel, face_homography, render_gun, sample_camera
 from chseed.data.parts import load_parts
 from chseed.data.refs import RefBank, refs_dir
@@ -56,6 +56,27 @@ class ItemContext:
             self.model = GunModel(self.parts, self.geometry, fg) if hand_made else GunModel.auto(self.geometry, fg)
         # Greb/håndtag ≈ forgrund, der ikke varierer mellem seeds → ankerpunkter til hænder
         self._grip: dict[str, np.ndarray] = {}
+        self.poses = cfg.items.poses(item_id)
+        self._blades: dict[str, list[tuple[int, int, int, int]]] = {}
+
+    def blades(self, view: str) -> list[tuple[int, int, int, int]]:
+        """Bokse om klingen (to ved Shadow Daggers) hhv. hver enkelt handske."""
+        if view not in self._blades:
+            m = cv2.morphologyEx(self.bank.masks(view)[1 if self.kind.bevel else 0].astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+            _, _, st, _ = cv2.connectedComponentsWithStats(m)
+            st = st[1:]
+            big = st[st[:, 4] > 0.5 * st[:, 4].max()]
+            self._blades[view] = [(int(x), int(y), int(x + w), int(y + h)) for x, y, w, h, _ in big]
+        return self._blades[view]
+
+    def roll(self, view: str, rng: np.random.Generator) -> float:
+        """Drejning i billedplanen (grader, med uret) fra genstandens målte in-game-positurer."""
+        ps = self.poses.get(view)
+        if not ps:
+            return float(rng.uniform(-60, 60))
+        w = np.array([p[0] for p in ps])
+        _, mean, sd = ps[rng.choice(len(ps), p=w / w.sum())]
+        return float(rng.normal(mean, sd) if sd < 180 else rng.uniform(-180, 180))
 
     def grip_points(self, view: str) -> np.ndarray:
         if view not in self._grip:
@@ -103,8 +124,26 @@ class SyntheticGenerator:
         tex = c.bank.rgba(view, seed).astype(np.float32)
         tex[..., 3] /= 255.0
         info = c.bank.masks(view)[1]
-        return occlude_texture(tex, c.parts[view], info, rng, self.cfg.augment.occlusion, self.assets, self.hard,
-                               stickers=c.kind.stickers, stattrak=c.kind.stattrak)
+        tex = occlude_texture(tex, c.parts[view], info, rng, self.cfg.augment.occlusion, self.assets, self.hard,
+                              stickers=c.kind.stickers, stattrak=c.kind.stattrak)
+        return metal_tone(tex, info, rng, bevel=c.kind.bevel)
+
+    @staticmethod
+    def _loose_box(box, rng: np.random.Generator, W: int, H: int) -> tuple[int, int, int, int]:
+        """Upræcis detektor/bruger: oftest 0–15 % luft, nogle gange meget luft eller en afskåret kant."""
+        x0, y0, x1, y1 = box
+        w, h = x1 - x0, y1 - y0
+        r = rng.random()
+        lo, hi = (0.0, 0.15) if r < 0.6 else ((0.0, 0.7) if r < 0.8 else (-0.15, 0.15))
+        a = rng.uniform(lo, hi, 4)
+        return (max(0, int(x0 - a[0] * w)), max(0, int(y0 - a[1] * h)),
+                min(W, int(np.ceil(x1 + a[2] * w))), min(H, int(np.ceil(y1 + a[3] * h))))
+
+    @staticmethod
+    def _tilt(rng: np.random.Generator, max_deg: float) -> np.ndarray:
+        """Rotation ud af billedplanen om en tilfældig akse i planen."""
+        a, v = rng.uniform(0, 2 * np.pi), np.deg2rad(max_deg) * rng.random() ** 0.8
+        return cv2.Rodrigues(np.array([np.cos(a), np.sin(a), 0.0]) * v)[0]
 
     def _finish(self, img: np.ndarray, rng: np.random.Generator) -> np.ndarray:
         h, w = img.shape[:2]
@@ -163,7 +202,7 @@ class SyntheticGenerator:
 
         def shade(r, cam):
             f = r.face
-            lam = 0.5 + 0.7 * max(0.0, float(np.dot(f.normal, light)))
+            lam = 0.7 + 0.5 * max(0.0, float(np.dot(f.normal, light)))
             Hm = face_homography(f, cam)
             uc, vc = (f.u0 + f.u1) / 2, (f.v0 + f.v1) / 2
             p = Hm @ np.array([[uc, uc + 20], [vc, vc], [1, 1]])
@@ -235,12 +274,9 @@ class SyntheticGenerator:
         f = (W / 2) / np.tan(np.deg2rad(rng.uniform(*self.cfg.augment.first_person.fov_deg)) / 2)
         corners = np.float32([[0, 0], [tw, 0], [tw, th], [0, th]])
         for _ in range(6):
-            yaw, pitch = np.deg2rad(rng.uniform(-60, 60)), np.deg2rad(rng.uniform(-45, 45))
-            roll = np.deg2rad(rng.uniform(-60, 60))
+            roll = np.deg2rad(c.roll(side, rng))
             Rz = np.array([[np.cos(roll), -np.sin(roll), 0], [np.sin(roll), np.cos(roll), 0], [0, 0, 1]])
-            Rx = np.array([[1, 0, 0], [0, np.cos(pitch), -np.sin(pitch)], [0, np.sin(pitch), np.cos(pitch)]])
-            Ry = np.array([[np.cos(yaw), 0, np.sin(yaw)], [0, 1, 0], [-np.sin(yaw), 0, np.cos(yaw)]])
-            P = np.c_[corners - [tw / 2, th / 2], np.zeros(4)] @ (Ry @ Rx @ Rz).T
+            P = np.c_[corners - [tw / 2, th / 2], np.zeros(4)] @ (self._tilt(rng, 72) @ Rz).T
             target = rng.uniform(0.35, 1.1) * W           # længste side på skærmen (før perspektiv)
             d = max(f * max(tw, th) / target, float(-P[:, 2].min()) + 0.2 * max(tw, th))
             Z = P[:, 2] + d
@@ -258,9 +294,19 @@ class SyntheticGenerator:
         if len(xs) == 0:
             return self.planar(c.id, seed, rng, part_crop=False)
         gt = [int(xs.min()) + bx0, int(ys.min()) + by0, int(xs.max()) + 1 + bx0, int(ys.max()) + 1 + by0]
-        x0, y0, x1, y1 = (0, 0, W, H) if full_screen else expand_box(gt, rng.uniform(0, 0.15), W, H)
+        box = gt
+        if rng.random() < 0.5:  # detektoren rammer tit kun klingen/den ene handske
+            bl = c.blades(side)
+            u0, v0, u1, v1 = bl[rng.integers(len(bl))]
+            q = cv2.perspectiveTransform(np.float32([[[u0, v0], [u1, v0], [u1, v1], [u0, v1]]]), Hm)[0] + [bx0, by0]
+            b = [*np.maximum(q.min(0), gt[:2]).astype(int), *np.minimum(q.max(0), gt[2:]).astype(int)]
+            if b[2] - b[0] > 24 and b[3] - b[1] > 24:
+                box = b
+        x0, y0, x1, y1 = (0, 0, W, H) if full_screen else self._loose_box(box, rng, W, H)
+        if x1 - x0 < 16 or y1 - y0 < 16:
+            x0, y0, x1, y1 = expand_box(gt, 0.05, W, H)
         sc = self._work_scale(x1 - x0, y1 - y0, full_screen)
-        lay = shade_layer(self._resize(lay, sc), rng, rng.uniform(0.5, 1.2), rng.normal(size=2), rng.uniform(0, 1))
+        lay = shade_layer(self._resize(lay, sc), rng, rng.uniform(0.8, 1.15), rng.normal(size=2), rng.uniform(0, 1))
         canvas = np.zeros((max(1, round((y1 - y0) * sc)), max(1, round((x1 - x0) * sc)), 4), np.float32)
         oy, ox = round((by0 - y0) * sc), round((bx0 - x0) * sc)  # pladens hjørne i det skalerede crop
         sy0, sx0 = max(0, -oy), max(0, -ox)
@@ -269,12 +315,18 @@ class SyntheticGenerator:
         ww = min(lay.shape[1] - sx0, canvas.shape[1] - tx0)
         if hh > 0 and ww > 0:
             canvas[ty0:ty0 + hh, tx0:tx0 + ww] = lay[sy0:sy0 + hh, sx0:sx0 + ww]
-        img = composite(self.assets.background(rng, canvas.shape[1], canvas.shape[0]), canvas, rng)
+        bg = self.assets.background(rng, canvas.shape[1], canvas.shape[0])
+        if c.kind.hands and rng.random() < 0.35:  # den anden hånd (bag våbnet)
+            draw_glove(bg, rng, (rng.uniform(-0.1, 1.1) * bg.shape[1], rng.uniform(0.2, 1.2) * bg.shape[0]),
+                       rng.uniform(0.08, 0.35) * max(bg.shape[:2]))
+        img = composite(bg, canvas, rng)
         if c.kind.hands and rng.random() < self.p_hand_fp:
             g = c.grip_points(side)
             gx, gy = g[rng.integers(len(g))]
             q = (cv2.perspectiveTransform(np.float32([[[gx, gy]]]), Hm)[0, 0] + [bx0 - x0, by0 - y0]) * sc
-            draw_hand(img, rng, (float(q[0]), float(q[1])), rng.uniform(0.06, 0.14) * max(img.shape[:2]))
+            size = max(gt[2] - gt[0], gt[3] - gt[1]) * sc
+            (draw_glove if rng.random() < 0.8 else draw_hand)(img, rng, (float(q[0]), float(q[1])),
+                                                              rng.uniform(0.08, 0.2) * size)
         if not c.kind.hands and rng.random() < 0.5:
             self._occluder(img, rng)
         return self._fp_finish(img, rng, (W, H), (x0, y0, x1, y1), gt, side, full_screen, sc)
@@ -306,11 +358,12 @@ class SyntheticGenerator:
         src = np.float32([[wx0, wy0], [wx1, wy0], [wx1, wy1], [wx0, wy1]])
         S = min(self.size * rng.uniform(0.5, 1.3) * 1.5, WORK_MAX * self.size / 1.3)
         s = S / max(wx1 - wx0, wy1 - wy0)
-        th = np.deg2rad(rng.uniform(-25, 25))
+        th = np.deg2rad(c.roll(view, rng) if c.poses.get(view) else rng.normal(0, 22))
         Rm = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
         ctr = src.mean(0)
-        dst = ((src - ctr) * s) @ Rm.T
-        j = rng.uniform(0, 0.25) * S
+        p3 = np.c_[((src - ctr) * s) @ Rm.T, np.zeros(4)] @ self._tilt(rng, 60).T
+        dst = p3[:, :2] / (1 + p3[:, 2:] / (S * rng.uniform(1.0, 4.0)))
+        j = rng.uniform(0, 0.1) * min(S, np.ptp(dst[:, 0]), np.ptp(dst[:, 1]))
         dst += rng.uniform(-j, j, dst.shape)
         dst -= dst.min(0)
         m = rng.uniform(0.03, 0.15) * S
@@ -318,7 +371,7 @@ class SyntheticGenerator:
         cw, ch = int(dst[:, 0].max() + m), int(dst[:, 1].max() + m)
         Hm = cv2.getPerspectiveTransform(src, dst.astype(np.float32))
         layer = cv2.warpPerspective(tex, Hm, (cw, ch), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0, 0))
-        layer = shade_layer(layer, rng, rng.uniform(0.5, 1.2), rng.normal(size=2), rng.uniform(0, 1))
+        layer = shade_layer(layer, rng, rng.uniform(0.8, 1.15), rng.normal(size=2), rng.uniform(0, 1))
         img = composite(self.assets.background(rng, cw, ch), layer, rng)
         if c.kind.hands and rng.random() < self.p_hand:
             hg = vp.parts.get("handguard_wood") or vp.parts.get("handguard_top")
@@ -331,7 +384,7 @@ class SyntheticGenerator:
                 pts = [[gx, gy], [gx, gy - 0.25 * (by1 - by0)]]
             p = cv2.perspectiveTransform(np.float32([pts]), Hm)[0]
             if 0 <= p[0, 0] < cw and 0 <= p[0, 1] < ch:
-                draw_hand(img, rng, (float(p[0, 0]), float(p[0, 1])), 0.6 * float(np.linalg.norm(p[0] - p[1])))
+                (draw_glove if rng.random() < 0.6 else draw_hand)(img, rng, (float(p[0, 0]), float(p[0, 1])), 0.6 * float(np.linalg.norm(p[0] - p[1])))
         img = photometric(img, rng, self.cfg.augment.color)
         if rng.random() < self.p_hud:
             draw_hud(img, rng)

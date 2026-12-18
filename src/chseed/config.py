@@ -192,6 +192,8 @@ class KindCfg(_Strict):
     mode_probs: dict[Mode, float]
     view_probs: dict[View, float]
     display_views: list[View]
+    bevel: bool = False                # klinge med facetter (metal_tone) og klinge-udsnit
+    poses: dict[View, list[tuple[float, float, float]]] = {}   # view → [(vægt, middel°, spredning°)]
     detect_prompt: str = "a weapon."   # specialistens detektor-prompt (én frase)
 
 
@@ -201,6 +203,7 @@ class ItemCfg(_Strict):
     folder: str
     kind: str
     parts: Path | None = None
+    poses: dict[View, list[tuple[float, float, float]]] | None = None   # overstyrer kind.poses
 
 
 class Catalog(_Strict):
@@ -228,6 +231,10 @@ class Catalog(_Strict):
 
     def kind(self, item_id: str) -> KindCfg:
         return self.kinds[self.item(item_id).kind]
+
+    def poses(self, item_id: str) -> dict[View, list[tuple[float, float, float]]]:
+        own = self.item(item_id).poses
+        return self.kind(item_id).poses if own is None else own
 
     def display_name(self, item_id: str) -> str:
         it = self.item(item_id)

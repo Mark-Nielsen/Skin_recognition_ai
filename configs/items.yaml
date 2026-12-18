@@ -17,7 +17,7 @@ items:
   - {id: flip-knife, name: Flip Knife, folder: Flip_Knife_Case_Hardened, kind: knife}
   - {id: gut-knife, name: Gut Knife, folder: Gut_Knife_Case_Hardened, kind: knife}
   - {id: huntsman-knife, name: Huntsman Knife, folder: Huntsman_Knife_Case_Hardened, kind: knife}
-  - {id: karambit, name: Karambit, folder: Karambit_Case_Hardened, kind: knife}
+  - {id: karambit, name: Karambit, folder: Karambit_Case_Hardened, kind: knife, poses: &claw {front: [[0.6, 0, 25], [0.4, 0, 180]], back: [[0.6, 110, 25], [0.4, 0, 180]]}}
   - {id: kukri-knife, name: Kukri Knife, folder: Kukri_Knife_Case_Hardened, kind: knife}
   - {id: navaja-knife, name: Navaja Knife, folder: Navaja_Knife_Case_Hardened, kind: knife}
   - {id: nomad-knife, name: Nomad Knife, folder: Nomad_Knife_Case_Hardened, kind: knife}
@@ -25,7 +25,7 @@ items:
   - {id: skeleton-knife, name: Skeleton Knife, folder: Skeleton_Knife_Case_Hardened, kind: knife}
   - {id: stiletto-knife, name: Stiletto Knife, folder: Stiletto_Knife_Case_Hardened, kind: knife}
   - {id: survival-knife, name: Survival Knife, folder: Survival_Knife_Case_Hardened, kind: knife}
-  - {id: talon-knife, name: Talon Knife, folder: Talon_Knife_Case_Hardened, kind: knife}
+  - {id: talon-knife, name: Talon Knife, folder: Talon_Knife_Case_Hardened, kind: knife, poses: *claw}
   - {id: ursus-knife, name: Ursus Knife, folder: Ursus_Knife_Case_Hardened, kind: knife}
   - {id: m9-bayonet, name: M9 Bayonet, folder: M9_Bayonet_Case_Hardened, kind: knife}
   - {id: shadow-daggers, name: Shadow Daggers, folder: Shadow_Daggers_Case_Hardened, kind: knife}
@@ -37,6 +37,9 @@ items:
 #   view_probs     view-fordeling i inspect/part_crop (manglende views springes over)
 #   display_views  views, der vises som referencer på hjemmesiden
 #   star           ★ foran navnet (som på Steam-markedet for knive og handsker)
+#   bevel          klingen får facetter (æg/ryg) med hver sit lys, og udsnit kan være kun klingen
+#   poses          view → [[vægt, middel, spredning], …]: drejning i billedplanen i grader med uret, målt på
+#                  rigtige screenshots (spredning 180 = alle vinkler). Kan overstyres pr. skin i items.
 #   detect_prompt  Grounding DINO-prompt, specialisten beskærer med (én frase – flere fraser
 #                  i samme prompt får detektoren til at fejle på rigtige screenshots)
 kinds:
@@ -60,7 +63,12 @@ kinds:
     stattrak: false
     hands: true
     star: true
-    mode_probs: {first_person: 0.4, inspect: 0.35, part_crop: 0.25}
+    bevel: true
+    poses:  # spidsen peger mod højre i referencen: i hånden op mod venstre (Front), ved inspect opad (Back)
+      front: [[0.5, -150, 18], [0.15, -110, 18], [0.35, 0, 180]]
+      back: [[0.5, -82, 22], [0.15, -150, 25], [0.35, 0, 180]]
+      top: [[1, 0, 180]]
+    mode_probs: {first_person: 0.6, inspect: 0.25, part_crop: 0.15}
     view_probs: {front: 0.47, back: 0.47, top: 0.06}
     display_views: [front, back]
     detect_prompt: "a knife."
@@ -71,6 +79,7 @@ kinds:
     stattrak: false
     hands: false
     star: true
+    poses: {front: [[0.7, 0, 60], [0.3, 0, 180]], back: [[0.7, 0, 60], [0.3, 0, 180]]}
     mode_probs: {first_person: 0.3, inspect: 0.4, part_crop: 0.3}
     view_probs: {front: 0.5, back: 0.5}
     display_views: [front, back]

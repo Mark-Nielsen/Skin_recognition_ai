@@ -82,7 +82,7 @@ def _map_color(rng, lo=40, hi=220) -> np.ndarray:
 
 def procedural_background(rng: np.random.Generator, W: int, H: int) -> np.ndarray:
     """Gradienter, slørede farveflader, sten/mur-look eller himmel/jord + støj."""
-    kind = rng.integers(4)
+    kind = rng.integers(6)
     yy = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
     if kind == 0:  # himmel → horisont → jord
         sky, ground = _map_color(rng, 120, 230), _map_color(rng, 40, 180)
@@ -107,6 +107,25 @@ def procedural_background(rng: np.random.Generator, W: int, H: int) -> np.ndarra
             c = (int(rng.integers(W)), int(rng.integers(H)))
             ax = (int(rng.uniform(0.1, 0.6) * W), int(rng.uniform(0.1, 0.6) * H))
             cv2.ellipse(img, c, ax, float(rng.uniform(0, 180)), 0, 360, _map_color(rng).tolist(), -1)
+    elif kind in (4, 5):  # asfalt/gulv med skygger, striber og kasser (skarpe rette linjer som på maps)
+        img = np.empty((H, W, 3), np.float32)
+        img[:] = _map_color(rng, 70, 190)
+        L = int(1.5 * max(H, W))
+        for _ in range(int(rng.integers(1, 4))):
+            ang, col = rng.uniform(0, np.pi), _map_color(rng, 30, 230) if rng.random() < 0.7 else _rand_color(rng)
+            th, gap = max(1, int(rng.uniform(0.004, 0.08) * L)), rng.uniform(0.08, 0.4) * L
+            d, nrm = np.array([np.cos(ang), np.sin(ang)]), np.array([-np.sin(ang), np.cos(ang)])
+            for k in range(int(rng.integers(1, 7))):
+                c = np.array([W / 2, H / 2]) + nrm * ((k - 2) * gap + rng.uniform(-0.2, 0.2) * gap)
+                cv2.line(img, tuple(int(v) for v in c - d * L), tuple(int(v) for v in c + d * L), col.tolist(), th)
+        for _ in range(int(rng.integers(0, 5))):
+            x, y = int(rng.integers(W)), int(rng.integers(H))
+            cv2.rectangle(img, (x, y), (x + int(rng.uniform(.05, .5) * W), y + int(rng.uniform(.05, .5) * H)),
+                          _map_color(rng).tolist(), -1)
+        img += cv2.resize(rng.normal(0, rng.uniform(4, 16), (max(2, H // 2), max(2, W // 2), 1)).astype(np.float32),
+                          (W, H))[..., None]
+        s = rng.uniform(0, 2.5)
+        return np.clip(cv2.GaussianBlur(img, (0, 0), s) if s > 0.4 else img, 0, 255)
     else:  # lodret/vandret gradient
         a, b = _map_color(rng), _map_color(rng)
         t = yy if rng.random() < 0.5 else np.linspace(0, 1, W, dtype=np.float32)[None, :, None]
@@ -280,6 +299,44 @@ def occlude_texture(tex: np.ndarray, vparts, info: np.ndarray, rng: np.random.Ge
 
 
 # ------------------------------------------------------------------- shading
+def metal_tone(tex: np.ndarray, info: np.ndarray, rng: np.random.Generator, bevel: bool) -> np.ndarray:
+    """In-game-lys på en reference (RGBA float, alpha 0..1), i teksturrummet så det følger fladen.
+
+    Referencerne er fladt og lyst renderet; i spillet er metallet målt til ca. 0,65·c² (guld bliver
+    oliven, lyseblå bliver dyb blå), mens flader mod lyset går mod hvid. bevel=True (knive): klingen
+    deles på langs i 1–2 facetter (æg/ryg) med hver sin lysstyrke. Alle kanaler får samme kurve.
+    """
+    x = np.clip(tex[..., :3] / 255.0, 0, 1)
+    H, W = x.shape[:2]
+    g = rng.uniform(1.0, 2.5) if rng.random() < 0.8 else rng.uniform(0.7, 1.0)
+    gain = np.full((H, W), np.exp(rng.uniform(np.log(0.6), np.log(1.4))), np.float32)
+    spec = np.zeros((H, W), np.float32)
+    xx = np.linspace(0, 1, W, dtype=np.float32)[None]
+    # blødt lysfald langs våbnet
+    gain *= np.exp(rng.uniform(0, 0.3) * np.sin(2 * np.pi * (xx * rng.uniform(0.3, 1.5) + rng.random())))
+    if bevel and rng.random() < 0.8:
+        has = info.any(0)
+        top = np.where(has, info.argmax(0), 0).astype(np.float32)
+        bot = np.where(has, H - 1 - info[::-1].argmax(0), 1).astype(np.float32)
+        t = (np.arange(H, dtype=np.float32)[:, None] - top) / np.maximum(bot - top, 1)
+        dist = cv2.distanceTransform(info.astype(np.uint8), cv2.DIST_L2, 3)
+        dist /= max(float(dist.max()), 1e-6)
+        for _ in range(int(rng.integers(1, 3))):
+            if rng.random() < 0.6:    # plan facet over/under en linje på langs
+                f = t > rng.uniform(0.15, 0.9) + rng.uniform(-0.3, 0.3) * (xx - 0.5)
+                f = f if rng.random() < 0.5 else ~f
+            else:                     # slebet kant af nogenlunde konstant bredde, kun på den ene side
+                f = (dist < rng.uniform(0.1, 0.55)) & ((t > 0.5) == (rng.random() < 0.5))
+            f = cv2.GaussianBlur((f & info).astype(np.float32), (0, 0), rng.uniform(0.4, 1.5))
+            gain *= 1 + f * (np.exp(rng.uniform(np.log(0.6), np.log(3.5))) - 1)
+            if rng.random() < 0.5:
+                c, w = rng.uniform(0, 1), rng.uniform(0.1, 0.8)
+                spec += f * rng.uniform(0.1, 0.9) * np.exp(-((xx - c) / w) ** 2)
+    col = np.array([1, 1, 1], np.float32) + rng.uniform(-0.12, 0.12, 3).astype(np.float32)
+    tex[..., :3] = np.clip(x ** g * gain[..., None] + spec[..., None] * col, 0, 1) * 255
+    return tex
+
+
 def shade_layer(rgba: np.ndarray, rng: np.random.Generator, lambert: float, spec_dir: np.ndarray,
                 grazing: float) -> np.ndarray:
     """Lambert-faktor + blødt spekulært bånd langs en retning (in-place-kopi)."""
@@ -292,13 +349,13 @@ def shade_layer(rgba: np.ndarray, rng: np.random.Generator, lambert: float, spec
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
         dist = (xx - rng.uniform(0, w)) * nrm[0] + (yy - rng.uniform(0, h)) * nrm[1]
         width = rng.uniform(0.05, 0.3) * max(h, w)
-        strength = rng.uniform(0, 0.35) * (0.5 + grazing)
+        strength = rng.uniform(0, 0.25) * (0.5 + grazing) * (rng.random() < 0.5)
         out[..., :3] += 255 * strength * np.exp(-(dist / width) ** 2)[..., None]
     np.clip(out[..., :3], 0, 255, out=out[..., :3])
     return out
 
 
-def composite(bg: np.ndarray, layer: np.ndarray, rng: np.random.Generator, env_max: float = 0.3) -> np.ndarray:
+def composite(bg: np.ndarray, layer: np.ndarray, rng: np.random.Generator, env_max: float = 0.12) -> np.ndarray:
     """Læg våben-laget på baggrunden med environment-refleksion og let kant-bloom."""
     a = layer[..., 3:4]
     rgb = layer[..., :3]
@@ -341,6 +398,50 @@ def draw_hand(img: np.ndarray, rng: np.random.Generator, anchor: tuple[float, fl
     shade = 0.75 + 0.5 * cv2.GaussianBlur(rng.random((H // 16 + 1, W // 16 + 1)).astype(np.float32), (3, 3), 0)
     shade = cv2.resize(shade, (W, H))[..., None]
     img[:] = img * (1 - m) + np.clip(col * shade, 0, 255) * m
+
+
+def draw_glove(img: np.ndarray, rng: np.random.Generator, anchor: tuple[float, float], s: float) -> None:
+    """Mere detaljeret hånd end draw_hand: handske i 1–3 farver med paneler, syninger, fingre/knoer,
+    lys fra én side og en arm (hud eller ærme) ud af billedet. Må ikke ligne Case Hardened-mønstret."""
+    if not np.isfinite(s):
+        return
+    H, W = img.shape[:2]
+    s = float(np.clip(s, 8.0, min(0.5 * max(H, W), 500.0)))
+    ax, ay = (float(np.clip(v, -2 * m, 3 * m)) for v, m in zip(anchor, (W, H)))
+    skin = np.array(HAND_COLORS[rng.integers(4)], np.float32) * rng.uniform(0.6, 1.1)
+    base = skin if rng.random() < 0.15 else (rng.uniform(15, 80) + rng.normal(0, 10, 3) if rng.random() < 0.65
+                                            else _rand_color(rng, 20, 245))
+    trim = np.array([190, 160, 60]) * rng.uniform(0.5, 1.2) if rng.random() < 0.35 else _rand_color(rng, 10, 250)
+    pal = [np.clip(np.asarray(c, np.float32), 0, 255) for c in (base, trim, base * rng.uniform(0.5, 1.6))]
+    ang = rng.uniform(-np.pi, np.pi)
+    R = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
+    P = lambda u, v: tuple(int(q) for q in R @ np.array([u * s, v * s]) + [ax, ay])  # noqa: E731
+    lay, mask = np.zeros((H, W, 3), np.float32), np.zeros((H, W), np.uint8)
+    # arm i retning nedad/udad
+    down = np.array([rng.uniform(-0.6, 1.2), 1.0])
+    end = np.array([ax, ay]) + down / np.linalg.norm(down) * 2.5 * max(H, W)
+    arm = (skin if rng.random() < 0.6 else _map_color(rng)).tolist()
+    for tgt, c in ((lay, arm), (mask, 255)):
+        cv2.line(tgt, (int(ax), int(ay)), (int(end[0]), int(end[1])), c, max(3, int(rng.uniform(0.8, 1.2) * s)))
+    ax2 = (max(2, int(rng.uniform(0.7, 1.0) * s)), max(2, int(rng.uniform(0.5, 0.8) * s)))
+    for tgt, c in ((lay, pal[0].tolist()), (mask, 255)):
+        cv2.ellipse(tgt, P(0, 0), ax2, float(np.rad2deg(ang)), 0, 360, c, -1, cv2.LINE_AA)
+    fc = skin if rng.random() < 0.3 else pal[0]
+    for i in range(4):  # fingre
+        u, L = -0.6 + 0.38 * i + rng.normal(0, 0.04), rng.uniform(0.6, 1.0)
+        for tgt, c in ((lay, (fc * rng.uniform(0.8, 1.15)).clip(0, 255).tolist()), (mask, 255)):
+            cv2.line(tgt, P(u, -0.2), P(u + rng.normal(0, 0.08), -L), c, max(2, int(0.33 * s)), cv2.LINE_AA)
+        cv2.line(lay, P(u + 0.19, -0.2), P(u + 0.19, -L), (pal[0] * 0.35).tolist(), max(1, int(0.04 * s)), cv2.LINE_AA)
+    for _ in range(int(rng.integers(1, 5))):  # paneler og syninger
+        a, b = rng.uniform(-0.8, 0.8, 2), rng.uniform(-0.7, 0.7, 2)
+        cv2.line(lay, P(a[0], b[0]), P(a[1], b[1]), pal[int(rng.integers(1, 3))].tolist(),
+                 max(1, int(rng.uniform(0.03, 0.25) * s)), cv2.LINE_AA)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    la = rng.uniform(0, 2 * np.pi)
+    shade = 0.85 + 0.35 * np.clip(((xx - ax) * np.cos(la) + (yy - ay) * np.sin(la)) / s, -1, 1)
+    shade += cv2.resize(rng.normal(0, 0.12, (max(2, H // 6), max(2, W // 6))).astype(np.float32), (W, H))
+    m = cv2.GaussianBlur(mask.astype(np.float32) / 255, (0, 0), 0.8)[..., None]
+    img[:] = img * (1 - m) + np.clip(lay * shade[..., None], 0, 255) * m
 
 
 def draw_hud(img: np.ndarray, rng: np.random.Generator) -> None:
@@ -397,7 +498,7 @@ def photometric(img: np.ndarray, rng: np.random.Generator, color, info: dict | N
         gains *= np.array([rng.uniform(0.97, 0.99), rng.uniform(1.0, 1.01), rng.uniform(1.0, 1.015)], np.float32)
     x = np.clip(x * gains, 0, 1)
     hsv = cv2.cvtColor(x.astype(np.float32), cv2.COLOR_RGB2HSV)            # H i grader 0..360
-    v = hsv[..., 2] * (1 + rng.uniform(-0.3, 0.3))                         # brightness
+    v = hsv[..., 2] * (1 + rng.uniform(-0.2, 0.3))                         # brightness
     m = float(v.mean())
     v = np.clip((v - m) * rng.uniform(*color.contrast) + m, 0, 1)          # contrast
     v = v ** rng.uniform(*color.gamma)                                     # gamma
