@@ -3,7 +3,8 @@
 Grounding DINO tiny. Routeren bruger prompten fra config ("a weapon."), specialisterne deres egen
 pr. kind ("a rifle.", "a knife.", "a glove." …). Brug én frase pr. prompt: med flere fraser
 ("a gun. a knife. a glove.") fandt detektoren intet på de rigtige screenshots.
-Højeste box med score > threshold, udvidet 5 % og klippet til billedet. Ingen detektion → hele
+Højeste box med score > threshold, udvidet 5 % og klippet til billedet. Meget små boxe (HUD-ikoner og
+detaljer, < 1,5 % af billedet) bruges kun, hvis der ikke er en større. Ingen detektion → hele
 billedet (auto_crop=False). En crop-box fra brugeren overstyrer altid detektoren. Modellen loades lazy.
 """
 from __future__ import annotations
@@ -14,6 +15,13 @@ from chseed.config import DetectorCfg
 from chseed.io import expand_box
 
 DETECT_EXPAND = 0.05
+MIN_AREA = 0.015  # mindste box som andel af billedet, når der findes en større
+
+
+def rank_boxes(boxes: list, scores: list, w: int, h: int) -> list[int]:
+    """Indeks efter faldende score, med boxe under MIN_AREA bagest."""
+    small = [(b[2] - b[0]) * (b[3] - b[1]) < MIN_AREA * w * h for b in boxes]
+    return sorted(range(len(boxes)), key=lambda i: (small[i], -scores[i]))
 
 
 class WeaponDetector:
@@ -46,8 +54,9 @@ class WeaponDetector:
             target_sizes=[(h, w)])[0]
         if len(res["scores"]) == 0:
             return None, 0.0
-        i = int(res["scores"].argmax())
-        return tuple(float(v) for v in res["boxes"][i].tolist()), float(res["scores"][i])
+        boxes, scores = res["boxes"].tolist(), res["scores"].tolist()
+        i = rank_boxes(boxes, scores, w, h)[0]
+        return tuple(float(v) for v in boxes[i]), float(scores[i])
 
 
 def query_crop(rgb: np.ndarray, detector: WeaponDetector | None = None,
