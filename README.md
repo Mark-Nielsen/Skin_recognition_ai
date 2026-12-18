@@ -29,6 +29,11 @@ All models are trained only on **synthetic queries**, generated from one referen
 and gloves), inspect views and close part crops, with stickers, StatTrak, hands, HUD, lighting and
 compression. Real screenshots are used only for evaluation.
 
+Generator v2 (December 2026) was built from what real screenshots showed: in play view knives are
+rotated about −150° with strong perspective (back/inspect views have the blade pointing up), the
+metal is darker and more saturated than the flat renders, with bright bevel highlights, and a glove
+covers part of the blade. Poses per item kind are set in `configs/items.yaml` (`poses`, `bevel`).
+
 ### Skins
 
 All Case Hardened skins in CS2. Renders come from [dispattern](https://dispattern.com). The catalog
@@ -184,9 +189,9 @@ they have to be built locally first. Training data is not included in the image.
 
 - **Real test screenshots with a known skin and seed:** put them in `data/real_test/images/` and add
   a line (with the skin id) to `data/real_test/labels.csv`. See [data/README.md](data/README.md).
-  So far there are only 2 AK-47 images – screenshots of knives, gloves and pistols are missing. The
-  goal is 50–200 images with mixed first-person/inspect, with and without stickers. They must never
-  be used for training or for choosing a checkpoint.
+  Files named `<seed>_<weapon>[_back|_inspect].jpg` in `Real_examples/` can be imported with
+  `python scripts/import_real_examples.py`. There are now 84 real images covering all 24 skins.
+  They must never be used for training or for choosing a checkpoint.
 - **Backgrounds:** CS2 map screenshots without weapons in `data/backgrounds/`.
 - **Stickers:** PNG with alpha in `data/stickers/`.
 
@@ -202,6 +207,30 @@ Some tests are skipped if `artifacts/refs/` hasn't been built (run `chseed-audit
 `chseed-preprocess` first).
 
 ## Results
+
+### Real screenshots (generator v2)
+
+82 real CS2 screenshots of all 24 skins (46 play view, 34 back of the knife, 2 inspect), any image
+size. "v1" is the previous generator, "v2" the current one (router and all 24 specialists retrained).
+
+| 82 real images | v1 | v2 |
+|---|---|---|
+| Router picks the right skin | 20 | **71** |
+| Specialist (skin chosen manually): right seed at #1 | 35 | **78** |
+| Specialist (skin chosen manually): right seed in top 3 | 44 | **79** |
+| Auto (router → specialist): right seed in top 3 | 15 | **68** |
+
+Play view went from 15/46 to 43/46 in top 3 with the right specialist, back views from 27/34 to
+34/34. Remaining misses: AK-47 seed 661 (#6), Five-SeveN seed 555 (#11), Stiletto 861 (#4).
+The router still confuses MAC-10 in play view with Five-SeveN, the back of the Nomad with the
+Butterfly, and some knives held in the hand with Hydra Gloves – pick the skin manually in those
+cases. These 82 images were used to find the problems with v1 (pose, metal, gloves), but never for
+training or for choosing checkpoints; with only 2–4 images per skin, single results are noisy.
+
+### Synthetic val (generator v1)
+
+The tables below are from the v1 models and the v1 validation set. The v2 validation set
+(`artifacts/synthetic_val/multi_336_v2`) is harder and not directly comparable.
 
 Synthetic val: every 4th seed × 3 modes × 24 skins = 18,072 images (never used for training).
 Real test: 2 AK-47 screenshots (seed 555 with a sticker, seed 661 with HUD/StatTrak/glove).
@@ -257,8 +286,8 @@ and finds both real seeds at #1.
 Training took 40–75 min per specialist (8000 iterations; 90–100 min for M9 Bayonet and Shadow
 Daggers at 12,000) on the RX 9070 XT.
 
-There are no real screenshots of knives, gloves or pistols yet, so the router and those
-specialists have only been measured on synthetic images. See "More test data".
+v2: the specialists were warm-started from v1 and trained 5000 more iterations (M9 Bayonet and
+Stiletto 8000), about 35–90 min each, and the router 6000 iterations (55 min).
 
 ## Good to know
 
@@ -273,6 +302,8 @@ specialists have only been measured on synthetic images. See "More test data".
   (`retrieval.rerank.enabled`) and is not part of the router/specialist pipeline (the module still
   exists for the ablations). Flip TTA didn't improve top-3 either and is also turned off.
   See `artifacts/eval/summary.md`.
+- **Detector boxes:** boxes under 1.5 % of the image (HUD icons, details) are skipped when a larger
+  box exists.
 - **Memory and stability during training:** each DataLoader worker uses about 3 GB (commit), and
   starting 10 workers at once together with the GPU made the PC hard-reset several times. The
   default is now 6 workers, `scripts/train_specialists.py` pauses 90 s between jobs (`--pause`), and
